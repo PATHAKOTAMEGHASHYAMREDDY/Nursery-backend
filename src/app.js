@@ -11,9 +11,13 @@ const app = express();
 // Security middleware
 app.use(helmet());
 
-// CORS configuration
+// CORS configuration - Using environment variables
+const allowedOrigins = config.frontendUrl.includes(',') 
+  ? config.frontendUrl.split(',').map(url => url.trim())
+  : [config.frontendUrl, 'http://localhost:5173'];
+
 const corsOptions = {
-  origin: config.frontendUrl,
+  origin: allowedOrigins,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization'],
@@ -38,6 +42,20 @@ app.get('/health', (req, res) => {
     message: 'Server is running',
     timestamp: new Date().toISOString(),
     environment: config.nodeEnv,
+  });
+});
+
+// Root endpoint (for Render health checks)
+app.get('/', (req, res) => {
+  res.json({
+    success: true,
+    message: '🌿 Nursery Backend API',
+    version: config.apiVersion,
+    endpoints: {
+      health: '/health',
+      api: `/api/${config.apiVersion}`,
+      docs: 'API documentation not available',
+    },
   });
 });
 
