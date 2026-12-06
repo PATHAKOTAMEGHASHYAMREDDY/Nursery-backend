@@ -83,9 +83,9 @@ export const canResendOTP = (email, purpose = 'login') => {
     return { canResend: true };
   }
 
-  // Allow resend only after 1 minute
+  // Allow resend after 30 seconds (reduced from 1 minute for better UX)
   const timeElapsed = Date.now() - (record.expiresAt - 10 * 60 * 1000);
-  const minResendInterval = 60 * 1000; // 1 minute
+  const minResendInterval = 30 * 1000; // 30 seconds
 
   if (timeElapsed < minResendInterval) {
     const waitTime = Math.ceil((minResendInterval - timeElapsed) / 1000);
