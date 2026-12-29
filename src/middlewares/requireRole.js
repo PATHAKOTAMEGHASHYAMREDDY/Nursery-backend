@@ -29,6 +29,16 @@ export const requireVendor = requireRole('vendor');
 export const requireCustomer = requireRole('customer');
 
 /**
+ * For shopping routes. A vendor has no cart, addresses or orders of their own.
+ */
+export const customersOnly = (req, res, next) => {
+  if (req.user?.role !== 'customer') {
+    throw new ForbiddenError('Please log in with a customer account to do this.');
+  }
+  next();
+};
+
+/**
  * Require any authenticated user
  */
 export const requireAuth = (req, res, next) => {

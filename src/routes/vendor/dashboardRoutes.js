@@ -26,8 +26,9 @@ router.get('/stats', async (req, res) => {
         COUNT(*) as total_orders,
         SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) as delivered_orders,
         SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled_orders,
-        SUM(CASE WHEN status IN ('pending_payment', 'paid', 'processing', 'packed', 'shipped') THEN 1 ELSE 0 END) as pending_orders,
-        COALESCE(SUM(total_amount), 0) as total_revenue,
+        SUM(CASE WHEN status IN ('pending', 'confirmed', 'paid', 'shipped') THEN 1 ELSE 0 END) as pending_orders,
+        COALESCE(SUM(CASE WHEN payment_status = 'completed' AND status != 'cancelled' THEN total_amount ELSE 0 END), 0) as total_revenue,
+        COALESCE(SUM(CASE WHEN payment_status = 'completed' THEN total_amount ELSE 0 END), 0) as gross_revenue,
         COALESCE(SUM(CASE WHEN status = 'delivered' THEN total_amount ELSE 0 END), 0) as delivered_revenue,
         COALESCE(SUM(CASE WHEN refund_status = 'completed' THEN refund_amount ELSE 0 END), 0) as total_refunded,
         COALESCE(SUM(CASE WHEN refund_status = 'pending' THEN refund_amount ELSE 0 END), 0) as pending_refunds,
@@ -83,13 +84,14 @@ router.get('/stats', async (req, res) => {
     // Revenue by day for chart (use parameterized query)
     const revenueChartQuery = `
       SELECT 
-        DATE(created_at) as date,
+        TO_CHAR(created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') as date,
         COUNT(*) as order_count,
         COALESCE(SUM(total_amount), 0) as revenue
       FROM orders
       WHERE created_at >= NOW() - ($1 || ' days')::INTERVAL
         AND status != 'cancelled'
-      GROUP BY DATE(created_at)
+        AND payment_status = 'completed'
+      GROUP BY 1
       ORDER BY date ASC
     `;
 

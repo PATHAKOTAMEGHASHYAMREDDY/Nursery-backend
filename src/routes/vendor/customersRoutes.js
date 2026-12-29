@@ -1,5 +1,6 @@
 import express from 'express';
 import { query } from '../../config/database.js';
+import { parsePaging } from '../../utils/listParams.js';
 
 const router = express.Router();
 
@@ -9,8 +10,8 @@ const router = express.Router();
  */
 router.get('/', async (req, res) => {
   try {
-    const { page = 1, limit = 20, search, sortBy = 'recent' } = req.query;
-    const offset = (page - 1) * limit;
+    const { search, sortBy = 'recent' } = req.query;
+    const { page, limit, offset } = parsePaging(req.query);
 
     // Build search filter
     let searchFilter = '';
@@ -48,7 +49,7 @@ router.get('/', async (req, res) => {
         u.phone,
         u.created_at,
         COUNT(DISTINCT o.id) as total_orders,
-        COALESCE(SUM(CASE WHEN o.payment_status = 'completed' THEN o.total_amount ELSE 0 END), 0) as total_spent,
+        COALESCE(SUM(CASE WHEN o.payment_status = 'completed' AND o.status != 'cancelled' THEN o.total_amount ELSE 0 END), 0) as total_spent,
         MAX(o.created_at) as last_order_date
       FROM profiles u
       LEFT JOIN orders o ON u.id = o.user_id
@@ -59,7 +60,7 @@ router.get('/', async (req, res) => {
       LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
     `;
 
-    queryParams.push(parseInt(limit), offset);
+    queryParams.push(limit, offset);
 
     // Get total count
     const countQuery = `
@@ -109,8 +110,8 @@ router.get('/', async (req, res) => {
         total_orders: parseInt(statsResult.rows[0].total_orders)
       },
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page,
+        limit,
         total,
         pages
       }

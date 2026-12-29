@@ -273,4 +273,74 @@ export const sendWelcomeEmail = async (to, name) => {
   }
 };
 
+const escapeHtml = (value) =>
+  String(value ?? '').replace(/[&<>"']/g, (char) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]
+  );
+
+const rupees = (value) => `₹${Number(value || 0).toFixed(2)}`;
+
+/**
+ * Send order confirmation after the order is saved.
+ * Never throws: an email problem must not affect the order.
+ */
+export const sendOrderConfirmationEmail = async (to, { name, order, items }) => {
+  const itemRows = items
+    .map(
+      (item) => `
+        <tr>
+          <td style="padding: 8px 0;">${escapeHtml(item.name)} × ${item.quantity}</td>
+          <td style="padding: 8px 0; text-align: right;">${rupees(item.subtotal)}</td>
+        </tr>`
+    )
+    .join('');
+  const totalRow = (label, value) => `
+        <tr>
+          <td style="padding: 4px 0; color: #666;">${label}</td>
+          <td style="padding: 4px 0; text-align: right;">${value}</td>
+        </tr>`;
+  const websiteUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').split(',')[0].trim();
+
+  try {
+    await transporter.sendMail({
+      from: `"${process.env.EMAIL_FROM_NAME}" <${process.env.EMAIL_FROM_ADDRESS}>`,
+      to,
+      subject: `Order ${order.order_number} received - Green Nursery`,
+      html: `
+      <!DOCTYPE html>
+      <html>
+        <body style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+          <p style="font-size: 28px; color: #16a34a; font-weight: bold; text-align: center;">🌿 Green Nursery</p>
+          <h2 style="color: #16a34a;">Thank you for your order!</h2>
+          <p>Hi ${escapeHtml(name || 'there')}, we have received your order <strong>${escapeHtml(order.order_number)}</strong>.</p>
+          <table style="width: 100%; border-collapse: collapse;">
+            ${itemRows}
+            <tr><td colspan="2" style="border-top: 1px solid #eee;"></td></tr>
+            ${totalRow('Subtotal', rupees(order.subtotal))}
+            ${Number(order.discount_amount) > 0 ? totalRow('Discount', `-${rupees(order.discount_amount)}`) : ''}
+            ${totalRow('Shipping', Number(order.shipping_charge) > 0 ? rupees(order.shipping_charge) : 'Free')}
+            ${Number(order.tax_amount) > 0 ? totalRow('GST (18%)', rupees(order.tax_amount)) : ''}
+            <tr>
+              <td style="padding: 8px 0; font-weight: bold;">Total</td>
+              <td style="padding: 8px 0; font-weight: bold; text-align: right;">${rupees(order.total_amount)}</td>
+            </tr>
+          </table>
+          <p><strong>Delivery address</strong><br>
+            ${escapeHtml(order.shipping_name)}<br>
+            ${escapeHtml(order.shipping_address)}<br>
+            ${escapeHtml(order.shipping_city)}, ${escapeHtml(order.shipping_state)} - ${escapeHtml(order.shipping_pin)}
+          </p>
+          <p style="text-align: center;">
+            <a href="${websiteUrl}/track-order" style="display: inline-block; padding: 12px 30px; background: #16a34a; color: #fff; text-decoration: none; border-radius: 6px;">Track your order</a>
+          </p>
+        </body>
+      </html>`,
+    });
+    return { success: true };
+  } catch (error) {
+    console.error('Order confirmation email error:', error.message);
+    return { success: false };
+  }
+};
+
 export default transporter;

@@ -1,5 +1,6 @@
 import express from 'express';
 import { query } from '../../config/database.js';
+import { parsePaging } from '../../utils/listParams.js';
 
 const router = express.Router();
 
@@ -9,8 +10,8 @@ const router = express.Router();
  */
 router.get('/', async (req, res) => {
   try {
-    const { page = 1, limit = 20, status, dateRange } = req.query;
-    const offset = (page - 1) * limit;
+    const { status, dateRange } = req.query;
+    const { page, limit, offset } = parsePaging(req.query);
 
     // Build date filter (use alias 'o' to match main query)
     let dateFilter = '';
@@ -64,7 +65,7 @@ router.get('/', async (req, res) => {
       LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
     `;
 
-    queryParams.push(parseInt(limit), offset);
+    queryParams.push(limit, offset);
 
     // Get total count (fix: add alias 'o' to match dateFilter/statusFilter)
     const countQuery = `
@@ -80,8 +81,8 @@ router.get('/', async (req, res) => {
     // Get stats (fix: add alias 'o' to match dateFilter)
     const statsQuery = `
       SELECT 
-        COALESCE(SUM(CASE WHEN o.payment_status = 'completed' THEN o.total_amount ELSE 0 END), 0) as total_revenue,
-        COALESCE(SUM(CASE WHEN o.payment_status = 'pending' THEN o.total_amount ELSE 0 END), 0) as pending_amount,
+        COALESCE(SUM(CASE WHEN o.payment_status = 'completed' AND o.status != 'cancelled' THEN o.total_amount ELSE 0 END), 0) as total_revenue,
+        COALESCE(SUM(CASE WHEN o.payment_status = 'pending' AND o.status != 'cancelled' THEN o.total_amount ELSE 0 END), 0) as pending_amount,
         COUNT(CASE WHEN o.payment_status = 'completed' THEN 1 END) as completed_transactions,
         COUNT(CASE WHEN o.payment_status = 'failed' THEN 1 END) as failed_transactions
       FROM orders o
@@ -108,8 +109,8 @@ router.get('/', async (req, res) => {
         failed_transactions: parseInt(statsResult.rows[0].failed_transactions)
       },
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page,
+        limit,
         total,
         pages
       }
@@ -119,7 +120,6 @@ router.get('/', async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to fetch payments',
-      error: error.message
     });
   }
 });

@@ -1,8 +1,9 @@
 import { verifyToken, extractToken } from '../config/auth.js';
-import { pool } from '../config/database.js';
 import { UnauthorizedError, ForbiddenError } from '../utils/errors.js';
 import { asyncHandler } from './errorHandler.js';
 import { config } from '../config/env.js';
+import { isLoginCurrent } from '../utils/loginToken.js';
+import { findAccountById } from '../utils/accounts.js';
 
 /**
  * Authentication middleware
@@ -21,17 +22,19 @@ export const authenticate = asyncHandler(async (req, res, next) => {
     const decoded = jwt.default.verify(token, config.jwt.secret);
 
     // Get user from database
-    const result = await pool.query(
-      'SELECT id, email, full_name, phone, role FROM profiles WHERE id = $1',
-      [decoded.userId]
-    );
+    const account = await findAccountById(decoded.userId);
 
-    if (result.rows.length === 0) {
+    if (!account) {
       throw new UnauthorizedError('User not found');
     }
 
-    // Attach user to request
-    req.user = result.rows[0];
+    const { password_hash, ...user } = account;
+    if (!isLoginCurrent(decoded, password_hash)) {
+      throw new UnauthorizedError('Your password was changed. Please log in again.');
+    }
+
+    // Attach user to request (never with the password hash)
+    req.user = user;
     next();
   } catch (error) {
     if (error.name === 'JsonWebTokenError' || error.name === 'TokenExpiredError') {
@@ -53,13 +56,11 @@ export const optionalAuthenticate = asyncHandler(async (req, res, next) => {
       const jwt = await import('jsonwebtoken');
       const decoded = jwt.default.verify(token, config.jwt.secret);
 
-      const result = await pool.query(
-        'SELECT id, email, full_name, phone, role FROM profiles WHERE id = $1',
-        [decoded.userId]
-      );
+      const account = await findAccountById(decoded.userId);
 
-      if (result.rows.length > 0) {
-        req.user = result.rows[0];
+      if (account) {
+        const { password_hash, ...user } = account;
+        if (isLoginCurrent(decoded, password_hash)) req.user = user;
       }
     } catch (error) {
       // Silently fail for optional auth

@@ -11,6 +11,7 @@ import paymentsRoutes from './paymentsRoutes.js';
 import customersRoutes from './customersRoutes.js';
 import notificationRoutes from './notificationRoutes.js';
 import bannerRoutes from './bannerRoutes.js';
+import messageRoutes from './messageRoutes.js';
 import { requireVendor } from '../../middlewares/requireRole.js';
 import { authenticate } from '../../middlewares/auth.js';
 
@@ -34,5 +35,6 @@ router.use('/payments', paymentsRoutes);
 router.use('/customers', customersRoutes);
 router.use('/notifications', notificationRoutes);
 router.use('/banners', bannerRoutes);
+router.use('/messages', messageRoutes);
 
 export default router;

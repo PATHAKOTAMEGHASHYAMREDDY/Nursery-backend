@@ -1,19 +1,41 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import { query } from '../config/database.js';
 import { sendOTPEmail, sendWelcomeEmail } from '../config/email.js';
-import { config } from '../config/env.js';
-import { generateOTP, storeOTP, verifyOTP, canResendOTP } from '../utils/otp.js';
+import {
+  generateOTP,
+  storeOTP,
+  verifyOTP,
+  canResendOTP,
+  saveTempData,
+  readTempData,
+  deleteTempData,
+} from '../utils/otp.js';
+import { authLimiter, otpLimiter } from '../middlewares/rateLimit.js';
+import { createLoginToken } from '../utils/loginToken.js';
+import { findAccountByEmail, savePassword } from '../utils/accounts.js';
 import { notifyNewCustomer } from '../utils/notifications.js';
 
 const router = express.Router();
+
+const verifiedKey = (email) => `verified:${email.trim().toLowerCase()}`;
+const pendingKey = (email) => `pending:${email.trim().toLowerCase()}`;
+
+// Every route here works with text values
+router.use((req, res, next) => {
+  const values = Object.values(req.body || {});
+  if (values.some((value) => value !== null && typeof value === 'object')) {
+    return res.status(400).json({ success: false, message: 'Invalid input' });
+  }
+  if (typeof req.body?.email === 'string') req.body.email = req.body.email.trim();
+  next();
+});
 
 /**
  * Traditional Login (email + password)
  * POST /api/v1/auth/login
  */
-router.post('/login', async (req, res) => {
+router.post('/login', authLimiter, async (req, res) => {
   try {
     const { email, password } = req.body;
 
@@ -26,17 +48,14 @@ router.post('/login', async (req, res) => {
     }
 
     // Get user details
-    const userQuery = 'SELECT id, email, full_name, phone, role, password_hash FROM profiles WHERE email = $1';
-    const userResult = await query(userQuery, [email.toLowerCase()]);
+    const user = await findAccountByEmail(email.toLowerCase());
 
-    if (userResult.rows.length === 0) {
+    if (!user) {
       return res.status(401).json({
         success: false,
         message: 'Invalid email or password'
       });
     }
-
-    const user = userResult.rows[0];
 
     // Verify password
     const isValidPassword = await bcrypt.compare(password, user.password_hash);
@@ -48,11 +67,7 @@ router.post('/login', async (req, res) => {
     }
 
     // Generate JWT token
-    const token = jwt.sign(
-      { userId: user.id, email: user.email, role: user.role },
-      config.jwt.secret,
-      { expiresIn: '7d' }
-    );
+    const token = createLoginToken(user, user.password_hash);
 
     res.json({
       success: true,
@@ -79,7 +94,7 @@ router.post('/login', async (req, res) => {
  * Request OTP for login
  * POST /api/v1/auth/request-login-otp
  */
-router.post('/request-login-otp', async (req, res) => {
+router.post('/request-login-otp', otpLimiter, async (req, res) => {
   try {
     const { email } = req.body;
 
@@ -92,18 +107,14 @@ router.post('/request-login-otp', async (req, res) => {
     }
 
     // Check if user exists
-    const userQuery = 'SELECT id, email, full_name, role FROM profiles WHERE email = $1';
-    const userResult = await query(userQuery, [email.toLowerCase()]);
+    const user = await findAccountByEmail(email.toLowerCase());
 
-    if (userResult.rows.length === 0) {
-      return res.status(404).json({
-        success: false,
-        message: 'No account found with this email'
-      });
-    }
+    // Unknown emails go through the same steps but get no email, so the reply
+    // does not show which emails have an account
+    const hasAccount = user !== null;
 
     // Check rate limiting
-    const resendCheck = canResendOTP(email, 'login');
+    const resendCheck = await canResendOTP(email, 'login');
     if (!resendCheck.canResend) {
       return res.status(429).json({
         success: false,
@@ -113,14 +124,14 @@ router.post('/request-login-otp', async (req, res) => {
 
     // Generate and store OTP
     const otp = generateOTP();
-    storeOTP(email, otp, 'login');
+    await storeOTP(email, otp, 'login');
 
     // Send OTP email
-    await sendOTPEmail(email, otp, 'login');
+    if (hasAccount) await sendOTPEmail(email, otp, 'login');
 
     res.json({
       success: true,
-      message: 'OTP sent to your email',
+      message: 'If an account exists with this email, an OTP has been sent',
       email: email
     });
   } catch (error) {
@@ -136,7 +147,7 @@ router.post('/request-login-otp', async (req, res) => {
  * Verify OTP and login
  * POST /api/v1/auth/verify-login-otp
  */
-router.post('/verify-login-otp', async (req, res) => {
+router.post('/verify-login-otp', authLimiter, async (req, res) => {
   try {
     const { email, otp } = req.body;
 
@@ -149,7 +160,7 @@ router.post('/verify-login-otp', async (req, res) => {
     }
 
     // Verify OTP
-    const otpVerification = verifyOTP(email, otp, 'login');
+    const otpVerification = await verifyOTP(email, otp, 'login');
     if (!otpVerification.valid) {
       return res.status(400).json({
         success: false,
@@ -159,24 +170,17 @@ router.post('/verify-login-otp', async (req, res) => {
     }
 
     // Get user details
-    const userQuery = 'SELECT id, email, full_name, phone, role FROM profiles WHERE email = $1';
-    const userResult = await query(userQuery, [email.toLowerCase()]);
+    const user = await findAccountByEmail(email.toLowerCase());
 
-    if (userResult.rows.length === 0) {
+    if (!user) {
       return res.status(404).json({
         success: false,
         message: 'User not found'
       });
     }
 
-    const user = userResult.rows[0];
-
     // Generate JWT token
-    const token = jwt.sign(
-      { userId: user.id, email: user.email, role: user.role },
-      config.jwt.secret,
-      { expiresIn: '7d' }
-    );
+    const token = createLoginToken(user, user.password_hash);
 
     res.json({
       success: true,
@@ -203,7 +207,7 @@ router.post('/verify-login-otp', async (req, res) => {
  * Request OTP for registration (Step 1 - Email only)
  * POST /api/v1/auth/request-register-otp
  */
-router.post('/request-register-otp', async (req, res) => {
+router.post('/request-register-otp', otpLimiter, async (req, res) => {
   try {
     const { email } = req.body;
 
@@ -216,8 +220,8 @@ router.post('/request-register-otp', async (req, res) => {
     }
 
     // Check if user already exists
-    const existingUser = await query('SELECT id FROM profiles WHERE email = $1', [email.toLowerCase()]);
-    if (existingUser.rows.length > 0) {
+    const existingUser = await findAccountByEmail(email.toLowerCase());
+    if (existingUser) {
       return res.status(400).json({
         success: false,
         message: 'Email already registered. Please login instead.'
@@ -225,7 +229,7 @@ router.post('/request-register-otp', async (req, res) => {
     }
 
     // Check rate limiting for OTP
-    const resendCheck = canResendOTP(email, 'register');
+    const resendCheck = await canResendOTP(email, 'register');
     if (!resendCheck.canResend) {
       return res.status(429).json({
         success: false,
@@ -235,7 +239,7 @@ router.post('/request-register-otp', async (req, res) => {
 
     // Generate and store OTP
     const otp = generateOTP();
-    storeOTP(email, otp, 'register');
+    await storeOTP(email, otp, 'register');
 
     // Send OTP email
     await sendOTPEmail(email, otp, 'register');
@@ -258,7 +262,7 @@ router.post('/request-register-otp', async (req, res) => {
  * Verify registration OTP (Step 2 - Verify email)
  * POST /api/v1/auth/verify-register-otp
  */
-router.post('/verify-register-otp', async (req, res) => {
+router.post('/verify-register-otp', authLimiter, async (req, res) => {
   try {
     const { email, otp } = req.body;
 
@@ -271,7 +275,7 @@ router.post('/verify-register-otp', async (req, res) => {
     }
 
     // Verify OTP
-    const otpVerification = verifyOTP(email, otp, 'register');
+    const otpVerification = await verifyOTP(email, otp, 'register');
     if (!otpVerification.valid) {
       return res.status(400).json({
         success: false,
@@ -281,11 +285,7 @@ router.post('/verify-register-otp', async (req, res) => {
     }
 
     // Store verified email temporarily
-    global.verifiedEmails = global.verifiedEmails || new Map();
-    global.verifiedEmails.set(email.toLowerCase(), {
-      verifiedAt: Date.now(),
-      expiresAt: Date.now() + 10 * 60 * 1000 // 10 minutes to complete registration
-    });
+    await saveTempData(verifiedKey(email), { verified: true }); // 10 minutes to complete registration
 
     res.json({
       success: true,
@@ -325,10 +325,9 @@ router.post('/complete-registration', async (req, res) => {
     }
 
     // Check if email was verified
-    global.verifiedEmails = global.verifiedEmails || new Map();
-    const verification = global.verifiedEmails.get(email.toLowerCase());
+    const verification = await readTempData(verifiedKey(email));
 
-    if (!verification || verification.expiresAt < Date.now()) {
+    if (!verification) {
       return res.status(400).json({
         success: false,
         message: 'Email verification expired. Please verify your email again.'
@@ -336,8 +335,8 @@ router.post('/complete-registration', async (req, res) => {
     }
 
     // Check if user already exists (double check)
-    const existingUser = await query('SELECT id FROM profiles WHERE email = $1', [email.toLowerCase()]);
-    if (existingUser.rows.length > 0) {
+    const existingUser = await findAccountByEmail(email.toLowerCase());
+    if (existingUser) {
       return res.status(400).json({
         success: false,
         message: 'Email already registered'
@@ -364,18 +363,19 @@ router.post('/complete-registration', async (req, res) => {
     const user = result.rows[0];
 
     // Clean up verified email record
-    global.verifiedEmails.delete(email.toLowerCase());
+    await deleteTempData(verifiedKey(email));
 
     // Generate JWT token
-    const token = jwt.sign(
-      { userId: user.id, email: user.email, role: user.role },
-      config.jwt.secret,
-      { expiresIn: '7d' }
-    );
+    const token = createLoginToken(user, passwordHash);
 
     // Send welcome email (don't wait for it)
     sendWelcomeEmail(user.email, user.full_name).catch(err => 
       console.error('Welcome email error:', err)
+    );
+
+    // Tell vendors about the new customer (never fails the registration)
+    notifyNewCustomer(user.full_name).catch(err =>
+      console.error('New customer notification error:', err)
     );
 
     res.status(201).json({
@@ -403,7 +403,7 @@ router.post('/complete-registration', async (req, res) => {
  * Register new user (send OTP for email verification)
  * POST /api/v1/auth/register
  */
-router.post('/register', async (req, res) => {
+router.post('/register', otpLimiter, async (req, res) => {
   try {
     const { email, full_name, phone, password } = req.body;
 
@@ -423,8 +423,8 @@ router.post('/register', async (req, res) => {
     }
 
     // Check if user already exists
-    const existingUser = await query('SELECT id FROM profiles WHERE email = $1', [email.toLowerCase()]);
-    if (existingUser.rows.length > 0) {
+    const existingUser = await findAccountByEmail(email.toLowerCase());
+    if (existingUser) {
       return res.status(400).json({
         success: false,
         message: 'Email already registered'
@@ -432,7 +432,7 @@ router.post('/register', async (req, res) => {
     }
 
     // Check rate limiting for OTP
-    const resendCheck = canResendOTP(email, 'register');
+    const resendCheck = await canResendOTP(email, 'register');
     if (!resendCheck.canResend) {
       return res.status(429).json({
         success: false,
@@ -444,19 +444,15 @@ router.post('/register', async (req, res) => {
     const saltRounds = 10;
     const passwordHash = await bcrypt.hash(password, saltRounds);
 
-    // Store user data temporarily (in production, use a temporary table or Redis)
-    // For now, we'll store the hashed password in OTP store with user data
     const otp = generateOTP();
-    storeOTP(email, otp, 'register');
+    await storeOTP(email, otp, 'register');
 
     // Store registration data temporarily
-    global.pendingRegistrations = global.pendingRegistrations || new Map();
-    global.pendingRegistrations.set(email.toLowerCase(), {
+    await saveTempData(pendingKey(email), {
       email: email.toLowerCase(),
       full_name,
       phone: phone || null,
-      password_hash: passwordHash,
-      expiresAt: Date.now() + 10 * 60 * 1000 // 10 minutes
+      password_hash: passwordHash
     });
 
     // Send OTP email
@@ -480,7 +476,7 @@ router.post('/register', async (req, res) => {
  * Verify registration OTP and create account
  * POST /api/v1/auth/verify-registration-otp
  */
-router.post('/verify-registration-otp', async (req, res) => {
+router.post('/verify-registration-otp', authLimiter, async (req, res) => {
   try {
     const { email, otp } = req.body;
 
@@ -493,7 +489,7 @@ router.post('/verify-registration-otp', async (req, res) => {
     }
 
     // Verify OTP
-    const otpVerification = verifyOTP(email, otp, 'register');
+    const otpVerification = await verifyOTP(email, otp, 'register');
     if (!otpVerification.valid) {
       return res.status(400).json({
         success: false,
@@ -503,8 +499,7 @@ router.post('/verify-registration-otp', async (req, res) => {
     }
 
     // Get pending registration data
-    global.pendingRegistrations = global.pendingRegistrations || new Map();
-    const registrationData = global.pendingRegistrations.get(email.toLowerCase());
+    const registrationData = await readTempData(pendingKey(email));
 
     if (!registrationData) {
       return res.status(400).json({
@@ -530,14 +525,10 @@ router.post('/verify-registration-otp', async (req, res) => {
     const user = result.rows[0];
 
     // Clean up pending registration
-    global.pendingRegistrations.delete(email.toLowerCase());
+    await deleteTempData(pendingKey(email));
 
     // Generate JWT token
-    const token = jwt.sign(
-      { userId: user.id, email: user.email, role: user.role },
-      config.jwt.secret,
-      { expiresIn: '7d' }
-    );
+    const token = createLoginToken(user, registrationData.password_hash);
 
     // Send welcome email (don't wait for it)
     sendWelcomeEmail(user.email, user.full_name).catch(err => 
@@ -545,7 +536,6 @@ router.post('/verify-registration-otp', async (req, res) => {
     );
 
     // ⭐ Notify vendors about new customer registration
-    console.log(`🔔 Attempting to create notification for new customer: ${user.full_name}`);
     try {
       await notifyNewCustomer(user.full_name);
     } catch (notifError) {
@@ -578,7 +568,7 @@ router.post('/verify-registration-otp', async (req, res) => {
  * Request password reset OTP
  * POST /api/v1/auth/forgot-password
  */
-router.post('/forgot-password', async (req, res) => {
+router.post('/forgot-password', otpLimiter, async (req, res) => {
   try {
     const { email } = req.body;
 
@@ -591,19 +581,14 @@ router.post('/forgot-password', async (req, res) => {
     }
 
     // Check if user exists
-    const userQuery = 'SELECT id, email, full_name FROM profiles WHERE email = $1';
-    const userResult = await query(userQuery, [email.toLowerCase()]);
+    const user = await findAccountByEmail(email.toLowerCase());
 
-    // Always return success even if user doesn't exist (security best practice)
-    if (userResult.rows.length === 0) {
-      return res.json({
-        success: true,
-        message: 'If an account exists with this email, an OTP has been sent'
-      });
-    }
+    // Unknown emails go through the same steps but get no email, so the reply
+    // does not show which emails have an account
+    const hasAccount = user !== null;
 
     // Check rate limiting
-    const resendCheck = canResendOTP(email, 'reset');
+    const resendCheck = await canResendOTP(email, 'reset');
     if (!resendCheck.canResend) {
       return res.status(429).json({
         success: false,
@@ -613,10 +598,10 @@ router.post('/forgot-password', async (req, res) => {
 
     // Generate and store OTP
     const otp = generateOTP();
-    storeOTP(email, otp, 'reset');
+    await storeOTP(email, otp, 'reset');
 
     // Send OTP email
-    await sendOTPEmail(email, otp, 'reset');
+    if (hasAccount) await sendOTPEmail(email, otp, 'reset');
 
     res.json({
       success: true,
@@ -633,10 +618,44 @@ router.post('/forgot-password', async (req, res) => {
 });
 
 /**
+ * Check a password reset OTP without using it up
+ * POST /api/v1/auth/verify-reset-otp
+ */
+router.post('/verify-reset-otp', authLimiter, async (req, res) => {
+  try {
+    const { email, otp } = req.body;
+
+    if (!email || !otp) {
+      return res.status(400).json({
+        success: false,
+        message: 'Email and OTP are required'
+      });
+    }
+
+    const otpVerification = await verifyOTP(email, otp, 'reset', { consume: false });
+    if (!otpVerification.valid) {
+      return res.status(400).json({
+        success: false,
+        message: otpVerification.error,
+        attemptsLeft: otpVerification.attemptsLeft
+      });
+    }
+
+    res.json({ success: true, message: 'OTP verified successfully' });
+  } catch (error) {
+    console.error('Verify reset OTP error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to verify OTP'
+    });
+  }
+});
+
+/**
  * Verify reset OTP and set new password
  * POST /api/v1/auth/reset-password
  */
-router.post('/reset-password', async (req, res) => {
+router.post('/reset-password', authLimiter, async (req, res) => {
   try {
     const { email, otp, new_password } = req.body;
 
@@ -656,7 +675,7 @@ router.post('/reset-password', async (req, res) => {
     }
 
     // Verify OTP
-    const otpVerification = verifyOTP(email, otp, 'reset');
+    const otpVerification = await verifyOTP(email, otp, 'reset');
     if (!otpVerification.valid) {
       return res.status(400).json({
         success: false,
@@ -666,10 +685,9 @@ router.post('/reset-password', async (req, res) => {
     }
 
     // Check if user exists
-    const userQuery = 'SELECT id FROM profiles WHERE email = $1';
-    const userResult = await query(userQuery, [email.toLowerCase()]);
+    const user = await findAccountByEmail(email.toLowerCase());
 
-    if (userResult.rows.length === 0) {
+    if (!user) {
       return res.status(404).json({
         success: false,
         message: 'User not found'
@@ -680,12 +698,7 @@ router.post('/reset-password', async (req, res) => {
     const passwordHash = await bcrypt.hash(new_password, 10);
 
     // Update password
-    const updateQuery = `
-      UPDATE profiles 
-      SET password_hash = $1, updated_at = NOW() 
-      WHERE email = $2
-    `;
-    await query(updateQuery, [passwordHash, email.toLowerCase()]);
+    await savePassword(user, passwordHash);
 
     res.json({
       success: true,
@@ -704,7 +717,7 @@ router.post('/reset-password', async (req, res) => {
  * Resend OTP
  * POST /api/v1/auth/resend-otp
  */
-router.post('/resend-otp', async (req, res) => {
+router.post('/resend-otp', otpLimiter, async (req, res) => {
   try {
     const { email, purpose } = req.body;
 
@@ -722,8 +735,15 @@ router.post('/resend-otp', async (req, res) => {
       });
     }
 
+    // Login and reset codes are only for existing accounts. The reply is the same
+    // either way, so it does not show which emails are registered.
+    let sendEmail = true;
+    if (purpose !== 'register') {
+      sendEmail = (await findAccountByEmail(email.toLowerCase())) !== null;
+    }
+
     // Check rate limiting
-    const resendCheck = canResendOTP(email, purpose);
+    const resendCheck = await canResendOTP(email, purpose);
     if (!resendCheck.canResend) {
       return res.status(429).json({
         success: false,
@@ -733,10 +753,10 @@ router.post('/resend-otp', async (req, res) => {
 
     // Generate and store new OTP
     const otp = generateOTP();
-    storeOTP(email, otp, purpose);
+    await storeOTP(email, otp, purpose);
 
     // Send OTP email
-    await sendOTPEmail(email, otp, purpose);
+    if (sendEmail) await sendOTPEmail(email, otp, purpose);
 
     res.json({
       success: true,

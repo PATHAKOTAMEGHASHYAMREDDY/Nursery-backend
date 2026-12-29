@@ -25,7 +25,6 @@ router.get('/active', async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to fetch banners',
-      error: error.message,
     });
   }
 });

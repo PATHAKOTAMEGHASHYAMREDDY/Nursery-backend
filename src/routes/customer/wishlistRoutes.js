@@ -1,11 +1,20 @@
 import express from 'express';
 import { pool } from '../../config/database.js';
 import { authenticate } from '../../middlewares/auth.js';
+import { customersOnly } from '../../middlewares/requireRole.js';
 
 const router = express.Router();
 
 // All wishlist routes require authentication
 router.use(authenticate);
+
+// A vendor has no wishlist: reading gives an empty one, changing it is refused
+router.get('/', (req, res, next) =>
+  req.user.role === 'vendor'
+    ? res.json({ wishlist: null, items: [], count: 0 })
+    : next()
+);
+router.use(customersOnly);
 
 /**
  * GET /wishlist - Get user's wishlist with items
@@ -56,7 +65,7 @@ router.get('/', async (req, res) => {
     });
   } catch (error) {
     console.error('Error fetching wishlist:', error);
-    res.status(500).json({ error: 'Failed to fetch wishlist' });
+    res.status(500).json({ success: false, message: 'Failed to fetch wishlist', error: 'Failed to fetch wishlist' });
   }
 });
 
@@ -69,7 +78,7 @@ router.post('/', async (req, res) => {
     const { productId } = req.body;
 
     if (!productId) {
-      return res.status(400).json({ error: 'Product ID is required' });
+      return res.status(400).json({ success: false, message: 'Product ID is required', error: 'Product ID is required' });
     }
 
     // Check product exists
@@ -79,7 +88,7 @@ router.post('/', async (req, res) => {
     );
 
     if (product.rows.length === 0) {
-      return res.status(404).json({ error: 'Product not found' });
+      return res.status(404).json({ success: false, message: 'Product not found', error: 'Product not found' });
     }
 
     // Get or create wishlist
@@ -104,7 +113,7 @@ router.post('/', async (req, res) => {
     );
 
     if (existing.rows.length > 0) {
-      return res.status(400).json({ error: 'Product already in wishlist' });
+      return res.status(400).json({ success: false, message: 'Product already in wishlist', error: 'Product already in wishlist' });
     }
 
     // Insert new item
@@ -114,12 +123,13 @@ router.post('/', async (req, res) => {
     );
 
     res.json({
+      success: true,
       message: 'Product added to wishlist',
       item: item.rows[0]
     });
   } catch (error) {
     console.error('Error adding to wishlist:', error);
-    res.status(500).json({ error: 'Failed to add product to wishlist' });
+    res.status(500).json({ success: false, message: 'Failed to add product to wishlist', error: 'Failed to add product to wishlist' });
   }
 });
 
@@ -131,8 +141,6 @@ router.delete('/:productId', async (req, res) => {
     const userId = req.user.id;
     const { productId } = req.params;
 
-    console.log(`🗑️ DELETE wishlist item - userId: ${userId}, productId: ${productId}`);
-
     // Get wishlist
     const wishlist = await pool.query(
       'SELECT id FROM wishlists WHERE user_id = $1',
@@ -140,12 +148,10 @@ router.delete('/:productId', async (req, res) => {
     );
 
     if (wishlist.rows.length === 0) {
-      console.log('❌ Wishlist not found for user:', userId);
-      return res.status(404).json({ error: 'Wishlist not found' });
+      return res.status(404).json({ success: false, message: 'Wishlist not found', error: 'Wishlist not found' });
     }
 
     const wishlistId = wishlist.rows[0].id;
-    console.log(`📝 Wishlist ID: ${wishlistId}`);
 
     // Delete item
     const result = await pool.query(
@@ -153,17 +159,14 @@ router.delete('/:productId', async (req, res) => {
       [wishlistId, productId]
     );
 
-    console.log(`🗑️ Deleted ${result.rows.length} items`);
-
     if (result.rows.length === 0) {
-      console.log('❌ Product not found in wishlist');
-      return res.status(404).json({ error: 'Product not in wishlist or already removed' });
+      return res.status(404).json({ success: false, message: 'Product not in wishlist or already removed', error: 'Product not in wishlist or already removed' });
     }
 
-    res.json({ message: 'Product removed from wishlist' });
+    res.json({ success: true, message: 'Product removed from wishlist' });
   } catch (error) {
     console.error('Error removing from wishlist:', error);
-    res.status(500).json({ error: 'Failed to remove product from wishlist' });
+    res.status(500).json({ success: false, message: 'Failed to remove product from wishlist', error: 'Failed to remove product from wishlist' });
   }
 });
 
@@ -185,7 +188,7 @@ router.get('/check/:productId', async (req, res) => {
     res.json({ isInWishlist: result.rows.length > 0 });
   } catch (error) {
     console.error('Error checking wishlist:', error);
-    res.status(500).json({ error: 'Failed to check wishlist' });
+    res.status(500).json({ success: false, message: 'Failed to check wishlist', error: 'Failed to check wishlist' });
   }
 });
 
@@ -206,10 +209,10 @@ router.delete('/', async (req, res) => {
       await pool.query('DELETE FROM wishlist_items WHERE wishlist_id = $1', [wishlist.rows[0].id]);
     }
 
-    res.json({ message: 'Wishlist cleared' });
+    res.json({ success: true, message: 'Wishlist cleared' });
   } catch (error) {
     console.error('Error clearing wishlist:', error);
-    res.status(500).json({ error: 'Failed to clear wishlist' });
+    res.status(500).json({ success: false, message: 'Failed to clear wishlist', error: 'Failed to clear wishlist' });
   }
 });
 

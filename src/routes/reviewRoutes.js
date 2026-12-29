@@ -1,6 +1,7 @@
 import express from 'express';
 import { query } from '../config/database.js';
 import { authenticate } from '../middlewares/auth.js';
+import { customersOnly } from '../middlewares/requireRole.js';
 import { notifyNewReview } from '../utils/notifications.js';
 
 const router = express.Router();
@@ -218,7 +219,7 @@ router.get('/can-review/:productId', authenticate, async (req, res) => {
  * Create a review (requires auth)
  * POST /api/v1/reviews
  */
-router.post('/', authenticate, async (req, res) => {
+router.post('/', authenticate, customersOnly, async (req, res) => {
   try {
     const userId = req.user.id;
     const { product_id, rating, title, comment } = req.body;
@@ -287,7 +288,6 @@ router.post('/', authenticate, async (req, res) => {
     ]);
 
     // ⭐ Create notification for vendor after successful review creation
-    console.log(`🔔 Attempting to create notification for review on product ${product_id}`);
     try {
       await notifyNewReview(result.rows[0].id, product_id, rating);
     } catch (notifError) {

@@ -12,6 +12,7 @@ import productRoutes from './productRoutes.js';
 import stateRoutes from './stateRoutes.js';
 import couponRoutes from './couponRoutes.js';
 import bannerRoutes from './bannerRoutes.js';
+import contactRoutes from './contactRoutes.js';
 
 const router = express.Router();
 
@@ -47,6 +48,10 @@ console.log('✓ Coupon routes mounted at /coupons');
 // Public banner routes
 router.use('/banners', bannerRoutes);
 console.log('✓ Banner routes mounted at /banners');
+
+// Public contact form
+router.use('/contact', contactRoutes);
+console.log('✓ Contact route mounted at /contact');
 
 // Mount customer and vendor routes
 router.use('/customer', customerRoutes);

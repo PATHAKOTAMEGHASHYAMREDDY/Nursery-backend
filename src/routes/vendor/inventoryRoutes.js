@@ -1,5 +1,8 @@
 import express from 'express';
-import { query } from '../../config/database.js';
+import { query, transaction } from '../../config/database.js';
+import { parsePaging } from '../../utils/listParams.js';
+import { recordStockChanges } from '../../utils/orderHelpers.js';
+import { AppError } from '../../utils/errors.js';
 
 const router = express.Router();
 
@@ -9,13 +12,14 @@ const router = express.Router();
  */
 router.get('/', async (req, res) => {
   try {
-    const { page = 1, limit = 20, search, low_stock } = req.query;
-    const offset = (page - 1) * limit;
+    const { search, low_stock } = req.query;
+    const { page, limit, offset } = parsePaging(req.query);
 
     let queryText = `
       SELECT 
         p.id,
         p.name,
+        p.slug,
         p.stock_quantity,
         p.sale_price as price,
         c.name as category_name,
@@ -38,8 +42,8 @@ router.get('/', async (req, res) => {
       queryText += ` AND p.stock_quantity <= 10`;
     }
 
-    queryText += ` ORDER BY p.stock_quantity ASC LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`;
-    queryParams.push(parseInt(limit), offset);
+    queryText += ` ORDER BY p.stock_quantity ASC, p.name ASC LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`;
+    queryParams.push(limit, offset);
 
     // Get total count
     let countQuery = 'SELECT COUNT(*) FROM products p WHERE 1=1';
@@ -80,8 +84,8 @@ router.get('/', async (req, res) => {
       inventory: inventoryResult.rows,
       stats: statsResult.rows[0],
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page,
+        limit,
         total,
         pages: totalPages
       }
@@ -120,61 +124,51 @@ router.put('/:id', async (req, res) => {
       });
     }
 
-    // Get current stock
-    const currentQuery = 'SELECT stock_quantity FROM products WHERE id = $1';
-    const currentResult = await query(currentQuery, [id]);
+    // Lock the product so an order placed at the same moment is not overwritten
+    const change = await transaction(async (client) => {
+      const currentResult = await client.query(
+        'SELECT stock_quantity FROM products WHERE id = $1 FOR UPDATE',
+        [id]
+      );
+      if (currentResult.rows.length === 0) return null;
 
-    if (currentResult.rows.length === 0) {
+      const currentStock = currentResult.rows[0].stock_quantity;
+      let newStock = inputQuantity;
+      if (adjustment_type === 'increase') newStock = currentStock + inputQuantity;
+      if (adjustment_type === 'decrease') newStock = Math.max(0, currentStock - inputQuantity);
+
+      const result = await client.query(
+        'UPDATE products SET stock_quantity = $1, updated_at = NOW() WHERE id = $2 RETURNING *',
+        [newStock, id]
+      );
+      return { product: result.rows[0], currentStock, newStock };
+    });
+
+    if (!change) {
       return res.status(404).json({
         success: false,
         message: 'Product not found'
       });
     }
 
-    const currentStock = currentResult.rows[0].stock_quantity;
-    let newStock = inputQuantity;
-
-    // If adjustment_type is provided, calculate new stock
-    if (adjustment_type) {
-      if (adjustment_type === 'increase') {
-        newStock = currentStock + inputQuantity;
-      } else if (adjustment_type === 'decrease') {
-        newStock = currentStock - inputQuantity;
-        if (newStock < 0) newStock = 0;
-      }
-    }
-
-    // Ensure newStock is never negative (fix: applies to direct updates too)
-    if (newStock < 0) {
-      return res.status(400).json({
-        success: false,
-        message: 'Stock quantity cannot be negative'
-      });
-    }
-
-    // Update stock
-    const updateQuery = `
-      UPDATE products
-      SET stock_quantity = $1, updated_at = NOW()
-      WHERE id = $2
-      RETURNING *
-    `;
-    const result = await query(updateQuery, [newStock, id]);
-
-    // Log stock movement (optional - if you have stock_movements table)
-    // const logQuery = `
-    //   INSERT INTO stock_movements (product_id, quantity_change, reason, previous_quantity, new_quantity)
-    //   VALUES ($1, $2, $3, $4, $5)
-    // `;
-    // await query(logQuery, [id, newStock - currentStock, reason || 'Manual adjustment', currentStock, newStock]);
+    const { product, currentStock, newStock } = change;
 
     res.json({
       success: true,
       message: 'Stock updated successfully',
-      product: result.rows[0],
+      product,
       previous_stock: currentStock,
       new_stock: newStock
     });
+
+    recordStockChanges([{
+      productId: product.id,
+      productName: product.name,
+      type: 'adjustment',
+      previousStock: currentStock,
+      newStock,
+      notes: reason || 'Manual adjustment'
+    }], req.user.id);
   } catch (error) {
     console.error('Update stock error:', error);
     res.status(500).json({
@@ -203,25 +197,38 @@ router.post('/bulk-update', async (req, res) => {
 
     for (const update of updates) {
       try {
-        const updateQuery = `
-          UPDATE products
-          SET stock_quantity = $1, updated_at = NOW()
-          WHERE id = $2
-          RETURNING id, name, stock_quantity
-        `;
-        const result = await query(updateQuery, [update.stock_quantity, update.id]);
-        
-        if (result.rows.length > 0) {
-          results.push({
-            success: true,
-            product: result.rows[0]
-          });
+        const quantity = Number(update?.stock_quantity);
+        if (!Number.isInteger(quantity) || quantity < 0) {
+          throw new AppError('Stock quantity must be a whole number, 0 or more', 400);
         }
+
+        // `old` reads the stock before the change
+        const result = await query(
+          `UPDATE products p
+           SET stock_quantity = $1, updated_at = NOW()
+           FROM (SELECT id, stock_quantity FROM products WHERE id = $2 FOR UPDATE) old
+           WHERE p.id = old.id
+           RETURNING p.id, p.name, p.stock_quantity, old.stock_quantity as previous_stock`,
+          [quantity, update.id]
+        );
+
+        if (result.rows.length === 0) throw new AppError('Product not found', 404);
+
+        const { previous_stock, ...product } = result.rows[0];
+        results.push({ success: true, product });
+        await recordStockChanges([{
+          productId: product.id,
+          productName: product.name,
+          type: 'adjustment',
+          previousStock: previous_stock,
+          newStock: product.stock_quantity,
+          notes: 'Bulk update'
+        }], req.user.id);
       } catch (err) {
         results.push({
           success: false,
-          id: update.id,
-          error: err.message
+          id: update?.id,
+          error: err instanceof AppError ? err.message : 'Could not update this product'
         });
       }
     }
@@ -250,6 +257,7 @@ router.get('/alerts', async (req, res) => {
       SELECT 
         p.id,
         p.name,
+        p.slug,
         p.stock_quantity,
         p.sale_price as price,
         c.name as category_name,

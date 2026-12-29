@@ -5,7 +5,6 @@ import { query } from '../config/database.js';
  */
 export async function createNotification(vendorId, type, title, message, link = null) {
   try {
-    console.log(`🔔 Creating notification:`, { vendorId, type, title });
     
     const insertQuery = `
       INSERT INTO vendor_notifications (vendor_id, type, title, message, link)
@@ -14,7 +13,6 @@ export async function createNotification(vendorId, type, title, message, link = 
     `;
     
     const result = await query(insertQuery, [vendorId, type, title, message, link]);
-    console.log(`✅ Notification inserted with ID: ${result.rows[0]?.id}`);
     return result.rows[0];
   } catch (error) {
     console.error('❌ Create notification error:', error);
@@ -25,33 +23,40 @@ export async function createNotification(vendorId, type, title, message, link = 
   }
 }
 
+const LOW_STOCK_LIMIT = 10;
+
+/** Send the same notification to every vendor */
+export async function notifyVendors(type, title, message, link = null) {
+  const vendors = await query(`SELECT id FROM vendor_profile`);
+  for (const vendor of vendors.rows) {
+    await createNotification(vendor.id, type, title, message, link);
+  }
+  return vendors.rows.length;
+}
+
 /**
- * Check stock and create notifications if needed
+ * Tell vendors when a product runs low or runs out.
+ * Only sent when the stock crosses the limit, not on every sale.
  */
-export async function checkStockAndNotify(productId, vendorId, stockQuantity, productName) {
+export async function checkStockAndNotify(productName, previousStock, newStock) {
   try {
-    // Out of stock notification
-    if (stockQuantity === 0) {
-      await createNotification(
-        vendorId,
+    if (newStock === 0 && previousStock > 0) {
+      await notifyVendors(
         'out_of_stock',
         'Out of Stock',
         `Product "${productName}" is now out of stock.`,
         '/vendor/inventory'
       );
-    }
-    // Low stock notification (1-10 units)
-    else if (stockQuantity > 0 && stockQuantity <= 10) {
-      await createNotification(
-        vendorId,
+    } else if (newStock > 0 && newStock <= LOW_STOCK_LIMIT && previousStock > LOW_STOCK_LIMIT) {
+      await notifyVendors(
         'low_stock',
         'Low Stock Alert',
-        `Product "${productName}" is running low. Only ${stockQuantity} units left.`,
+        `Product "${productName}" is running low. Only ${newStock} units left.`,
         '/vendor/inventory'
       );
     }
   } catch (error) {
-    console.error('Stock notification error:', error);
+    console.error('Stock notification error:', error.message);
   }
 }
 
@@ -60,24 +65,19 @@ export async function checkStockAndNotify(productId, vendorId, stockQuantity, pr
  */
 export async function notifyNewOrder(orderId, orderNumber, totalAmount) {
   try {
-    console.log(`📧 Creating notification for order: ${orderNumber}`);
     
     // Get all vendors and notify them
-    const vendorsQuery = `SELECT id FROM profiles WHERE role = 'vendor'`;
+    const vendorsQuery = `SELECT id FROM vendor_profile`;
     const vendorsResult = await query(vendorsQuery);
     
-    console.log(`📧 Found ${vendorsResult.rows.length} vendor(s) to notify`);
-    
     for (const vendor of vendorsResult.rows) {
-      const notification = await createNotification(
+      await createNotification(
         vendor.id,
         'new_order',
         'New Order Received',
         `Order #${orderNumber} has been placed. Total: ₹${totalAmount.toFixed(2)}`,
         `/vendor/orders/${orderId}`
       );
-      
-      console.log(`✅ Notification created for vendor ${vendor.id}:`, notification);
     }
   } catch (error) {
     console.error('❌ New order notification error:', error);
@@ -89,7 +89,6 @@ export async function notifyNewOrder(orderId, orderNumber, totalAmount) {
  */
 export async function notifyNewReview(reviewId, productId, rating) {
   try {
-    console.log(`⭐ Creating notification for review on product: ${productId}`);
     
     // Get product name
     const productQuery = `SELECT name FROM products WHERE id = $1`;
@@ -99,21 +98,17 @@ export async function notifyNewReview(reviewId, productId, rating) {
       const productName = productResult.rows[0].name;
       
       // Notify all vendors
-      const vendorsQuery = `SELECT id FROM profiles WHERE role = 'vendor'`;
+      const vendorsQuery = `SELECT id FROM vendor_profile`;
       const vendorsResult = await query(vendorsQuery);
       
-      console.log(`⭐ Found ${vendorsResult.rows.length} vendor(s) to notify`);
-      
       for (const vendor of vendorsResult.rows) {
-        const notification = await createNotification(
+        await createNotification(
           vendor.id,
           'new_review',
           'New Review Received',
           `Product "${productName}" received a ${rating}-star review.`,
           '/vendor/reviews'
         );
-        
-        console.log(`✅ Review notification created for vendor ${vendor.id}`);
       }
     } else {
       console.warn(`⚠️ Product ${productId} not found for review notification`);
@@ -128,26 +123,23 @@ export async function notifyNewReview(reviewId, productId, rating) {
  */
 export async function notifyNewCustomer(customerName) {
   try {
-    console.log(`👤 Creating notification for new customer: ${customerName}`);
     
     // Get all vendors
     const vendorsQuery = `
-      SELECT id FROM profiles WHERE role = 'vendor'
+      SELECT id FROM vendor_profile
     `;
     
     const result = await query(vendorsQuery);
-    console.log(`👤 Found ${result.rows.length} vendors to notify`);
     
     // Notify all vendors (or you can customize this logic)
     for (const vendor of result.rows) {
-      const notification = await createNotification(
+      await createNotification(
         vendor.id,
         'new_customer',
         'New Customer Registered',
         `New customer "${customerName}" has joined the platform.`,
         '/vendor/customers'
       );
-      console.log(`✅ Customer notification created for vendor ${vendor.id}`);
     }
   } catch (error) {
     console.error('❌ New customer notification error:', error);

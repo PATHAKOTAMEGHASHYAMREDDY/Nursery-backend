@@ -8,6 +8,9 @@ import routes from './routes/index.js';
 
 const app = express();
 
+// Behind a hosting proxy the real visitor IP is in a header. Needed for rate limits.
+app.set('trust proxy', config.trustProxy);
+
 // Security middleware
 app.use(helmet());
 

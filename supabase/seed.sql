@@ -74,7 +74,7 @@ INSERT INTO products (name, slug, category_id, description, mrp, sale_price, sto
 -- ============================================================================
 -- The shipping_rates table was replaced by shipping_zones in migration 010.
 -- Shipping is now configured per state using the shipping_zones table.
--- To add shipping zones, use the states table and configure rates per state.
+-- To deliver to another state, add a row for it in shipping_zones.
 
 -- ============================================================================
 -- SAMPLE COUPONS
@@ -85,26 +85,18 @@ INSERT INTO coupons (code, description, discount_type, discount_value, min_order
 ('GREENLOVE', '15% off on all purchases', 'percentage', 15, 1000, 500, 50, NOW(), NOW() + INTERVAL '15 days', TRUE);
 
 -- ============================================================================
--- SAMPLE BANNERS
+-- BANNERS
 -- ============================================================================
--- Note: You'll need to upload actual images and update these URLs
-INSERT INTO banners (title, image_url, link_url, display_order, is_active) VALUES
-('Summer Sale - 20% Off All Indoor Plants', 'https://via.placeholder.com/1200x400?text=Summer+Sale', '/shop?category=indoor-plants', 1, TRUE),
-('New Arrivals - Exotic Succulents', 'https://via.placeholder.com/1200x400?text=New+Arrivals', '/shop?category=succulents-cacti', 2, TRUE),
-('Grow Your Own Herbs', 'https://via.placeholder.com/1200x400?text=Herbs+Garden', '/shop?category=herbs-vegetables', 3, TRUE);
+-- Migration 013 adds one default banner. Add more from the vendor Banners page.
 
 -- ============================================================================
 -- NOTES
 -- ============================================================================
 -- 1. Run this seed after creating the vendor account using createVendor.js
--- 2. Update banner image URLs with actual images from your object storage
+-- 2. Add banners from the vendor dashboard
 -- 3. Adjust stock quantities and prices as needed
 -- 4. Add product images using the vendor dashboard after setup
--- 5. Unused tables removed in migration 014:
---    - shop_settings (config via env vars instead)
---    - contact_messages (form not connected)
---    - stock_movements (logging commented out)
---    - shipping_zone_pincodes (not used by shippingRoutes.js)
+-- 5. contact_messages and stock_movements are created again in migration 018
 -- 6. Shipping configuration:
 --    - shipping_rates table was dropped in migration 010
 --    - shipping_zones table is used for state-based shipping (created in migration 012)

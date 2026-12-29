@@ -1,28 +1,15 @@
 import { body } from 'express-validator';
 
-/**
- * Register validation
- */
-export const registerValidation = [
-  body('email')
-    .isEmail()
-    .normalizeEmail()
-    .withMessage('Valid email is required'),
-  
-  body('password')
-    .isLength({ min: 6 })
-    .withMessage('Password must be at least 6 characters'),
-  
-  body('fullName')
-    .trim()
-    .isLength({ min: 2 })
-    .withMessage('Full name is required'),
-  
-  body('phone')
-    .optional()
-    .matches(/^[6-9]\d{9}$/)
-    .withMessage('Invalid Indian phone number'),
-];
+// Only lowercase the email. By default the library also removes dots and +tags
+// from Gmail addresses, and then the saved account cannot be found.
+const EMAIL_OPTIONS = {
+  gmail_remove_dots: false,
+  gmail_remove_subaddress: false,
+  gmail_convert_googlemaildotcom: false,
+  outlookdotcom_remove_subaddress: false,
+  yahoo_remove_subaddress: false,
+  icloud_remove_subaddress: false,
+};
 
 /**
  * Login validation
@@ -30,7 +17,7 @@ export const registerValidation = [
 export const loginValidation = [
   body('email')
     .isEmail()
-    .normalizeEmail()
+    .normalizeEmail(EMAIL_OPTIONS)
     .withMessage('Valid email is required'),
   
   body('password')
@@ -68,11 +55,31 @@ export const changePasswordValidation = [
 ];
 
 /**
+ * Vendor change password from the login page (email + current password)
+ */
+export const vendorChangePasswordValidation = [
+  body('email')
+    .isEmail()
+    .normalizeEmail(EMAIL_OPTIONS)
+    .withMessage('Valid email is required'),
+
+  body('currentPassword')
+    .isString()
+    .notEmpty()
+    .withMessage('Current password is required'),
+
+  body('newPassword')
+    .isString()
+    .isLength({ min: 6 })
+    .withMessage('New password must be at least 6 characters'),
+];
+
+/**
  * Forgot password validation
  */
 export const forgotPasswordValidation = [
   body('email')
     .isEmail()
-    .normalizeEmail()
+    .normalizeEmail(EMAIL_OPTIONS)
     .withMessage('Valid email is required'),
 ];

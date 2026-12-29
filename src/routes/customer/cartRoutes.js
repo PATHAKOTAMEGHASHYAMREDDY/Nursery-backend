@@ -1,11 +1,20 @@
 import express from 'express';
 import { pool } from '../../config/database.js';
 import { authenticate } from '../../middlewares/auth.js';
+import { customersOnly } from '../../middlewares/requireRole.js';
 
 const router = express.Router();
 
 // All cart routes require authentication
 router.use(authenticate);
+
+// A vendor has no cart: reading gives an empty one, changing it is refused
+router.get('/', (req, res, next) =>
+  req.user.role === 'vendor'
+    ? res.json({ success: true, cart: null, items: [], count: 0, subtotal: 0, totalWeight: 0 })
+    : next()
+);
+router.use(customersOnly);
 
 /**
  * GET /cart - Get user's cart with items
@@ -63,6 +72,7 @@ router.get('/', async (req, res) => {
     }, 0);
 
     res.json({
+      success: true,
       cart: cart.rows[0],
       items: items.rows,
       count: items.rows.reduce((sum, item) => sum + item.quantity, 0),
@@ -71,7 +81,7 @@ router.get('/', async (req, res) => {
     });
   } catch (error) {
     console.error('Error fetching cart:', error);
-    res.status(500).json({ error: 'Failed to fetch cart' });
+    res.status(500).json({ success: false, message: 'Failed to fetch cart', error: 'Failed to fetch cart' });
   }
 });
 
@@ -84,11 +94,11 @@ router.post('/items', async (req, res) => {
     const { productId, quantity = 1 } = req.body;
 
     if (!productId) {
-      return res.status(400).json({ error: 'Product ID is required' });
+      return res.status(400).json({ success: false, message: 'Product ID is required', error: 'Product ID is required' });
     }
 
     if (quantity < 1 || !Number.isInteger(quantity)) {
-      return res.status(400).json({ error: 'Quantity must be a positive integer' });
+      return res.status(400).json({ success: false, message: 'Quantity must be a positive integer', error: 'Quantity must be a positive integer' });
     }
 
     // Check product exists and is active
@@ -98,15 +108,15 @@ router.post('/items', async (req, res) => {
     );
 
     if (product.rows.length === 0) {
-      return res.status(404).json({ error: 'Product not found' });
+      return res.status(404).json({ success: false, message: 'Product not found', error: 'Product not found' });
     }
 
     if (!product.rows[0].is_active) {
-      return res.status(400).json({ error: 'Product is not available' });
+      return res.status(400).json({ success: false, message: 'Product is not available', error: 'Product is not available' });
     }
 
     if (product.rows[0].stock_quantity < quantity) {
-      return res.status(400).json({ error: 'Insufficient stock' });
+      return res.status(400).json({ success: false, message: 'Insufficient stock', error: 'Insufficient stock' });
     }
 
     // Get or create cart
@@ -136,7 +146,7 @@ router.post('/items', async (req, res) => {
       const newQuantity = existing.rows[0].quantity + quantity;
       
       if (product.rows[0].stock_quantity < newQuantity) {
-        return res.status(400).json({ error: 'Insufficient stock for requested quantity' });
+        return res.status(400).json({ success: false, message: 'Insufficient stock for requested quantity', error: 'Insufficient stock for requested quantity' });
       }
 
       item = await pool.query(
@@ -152,12 +162,13 @@ router.post('/items', async (req, res) => {
     }
 
     res.json({
+      success: true,
       message: 'Item added to cart',
       item: item.rows[0]
     });
   } catch (error) {
     console.error('Error adding to cart:', error);
-    res.status(500).json({ error: 'Failed to add item to cart' });
+    res.status(500).json({ success: false, message: 'Failed to add item to cart', error: 'Failed to add item to cart' });
   }
 });
 
@@ -171,7 +182,7 @@ router.patch('/items/:itemId', async (req, res) => {
     const { quantity } = req.body;
 
     if (!quantity || quantity < 1 || !Number.isInteger(quantity)) {
-      return res.status(400).json({ error: 'Quantity must be a positive integer' });
+      return res.status(400).json({ success: false, message: 'Quantity must be a positive integer', error: 'Quantity must be a positive integer' });
     }
 
     // Verify item belongs to user's cart
@@ -184,11 +195,11 @@ router.patch('/items/:itemId', async (req, res) => {
     `, [itemId, userId]);
 
     if (item.rows.length === 0) {
-      return res.status(404).json({ error: 'Cart item not found' });
+      return res.status(404).json({ success: false, message: 'Cart item not found', error: 'Cart item not found' });
     }
 
     if (item.rows[0].stock_quantity < quantity) {
-      return res.status(400).json({ error: 'Insufficient stock' });
+      return res.status(400).json({ success: false, message: 'Insufficient stock', error: 'Insufficient stock' });
     }
 
     // Update quantity
@@ -198,12 +209,13 @@ router.patch('/items/:itemId', async (req, res) => {
     );
 
     res.json({
+      success: true,
       message: 'Cart item updated',
       item: updated.rows[0]
     });
   } catch (error) {
     console.error('Error updating cart item:', error);
-    res.status(500).json({ error: 'Failed to update cart item' });
+    res.status(500).json({ success: false, message: 'Failed to update cart item', error: 'Failed to update cart item' });
   }
 });
 
@@ -224,15 +236,15 @@ router.delete('/items/:itemId', async (req, res) => {
     `, [itemId, userId]);
 
     if (item.rows.length === 0) {
-      return res.status(404).json({ error: 'Cart item not found' });
+      return res.status(404).json({ success: false, message: 'Cart item not found', error: 'Cart item not found' });
     }
 
     await pool.query('DELETE FROM cart_items WHERE id = $1', [itemId]);
 
-    res.json({ message: 'Item removed from cart' });
+    res.json({ success: true, message: 'Item removed from cart' });
   } catch (error) {
     console.error('Error removing cart item:', error);
-    res.status(500).json({ error: 'Failed to remove item from cart' });
+    res.status(500).json({ success: false, message: 'Failed to remove item from cart', error: 'Failed to remove item from cart' });
   }
 });
 
@@ -261,7 +273,7 @@ router.delete('/', async (req, res) => {
     console.error('Error clearing cart:', error);
     res.status(500).json({ 
       success: false,
-      error: 'Failed to clear cart' 
+      message: 'Failed to clear cart' 
     });
   }
 });

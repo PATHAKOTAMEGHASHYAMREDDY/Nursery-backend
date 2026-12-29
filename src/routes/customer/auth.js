@@ -1,6 +1,5 @@
 import express from 'express';
 import {
-  register,
   customerLogin,
   getMe,
   updateProfile,
@@ -9,7 +8,6 @@ import {
   logout,
 } from '../../controllers/customer/authController.js';
 import {
-  registerValidation,
   loginValidation,
   updateProfileValidation,
   changePasswordValidation,
@@ -22,7 +20,7 @@ import { authLimiter, passwordResetLimiter } from '../../middlewares/rateLimit.j
 const router = express.Router();
 
 // Public routes
-router.post('/register', authLimiter, registerValidation, validate, register);
+// New accounts are made only with an email OTP, see routes/authRoutes.js
 router.post('/login', authLimiter, loginValidation, validate, customerLogin);
 router.post('/forgot-password', passwordResetLimiter, forgotPasswordValidation, validate, forgotPassword);
 

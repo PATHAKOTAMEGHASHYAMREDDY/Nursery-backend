@@ -19,9 +19,9 @@ const __dirname = dirname(__filename);
 async function runSeed() {
   const client = new Client({
     connectionString: process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL,
-    ssl: {
-      rejectUnauthorized: false,
-    },
+    ssl: /@(localhost|127\.0\.0\.1)[:/]/.test(process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL || '')
+      ? false
+      : { rejectUnauthorized: false },
   });
 
   try {
@@ -43,20 +43,12 @@ async function runSeed() {
     console.log('╚════════════════════════════════════════════════════════════════╝\n');
 
     // Get counts
-    const categoriesResult = await client.query('SELECT COUNT(*) FROM categories');
-    const productsResult = await client.query('SELECT COUNT(*) FROM products');
-    const couponsResult = await client.query('SELECT COUNT(*) FROM coupons');
-    const bannersResult = await client.query('SELECT COUNT(*) FROM banners');
-    const shippingRatesResult = await client.query('SELECT COUNT(*) FROM shipping_rates');
-    const settingsResult = await client.query('SELECT COUNT(*) FROM shop_settings');
-
-    console.log('Seed data inserted:');
-    console.log(`  ✅ ${categoriesResult.rows[0].count} categories`);
-    console.log(`  ✅ ${productsResult.rows[0].count} products`);
-    console.log(`  ✅ ${couponsResult.rows[0].count} coupons`);
-    console.log(`  ✅ ${bannersResult.rows[0].count} banners`);
-    console.log(`  ✅ ${shippingRatesResult.rows[0].count} shipping rates`);
-    console.log(`  ✅ ${settingsResult.rows[0].count} shop settings`);
+    const tables = { categories: 'categories', products: 'products', coupons: 'coupons', shipping_zones: 'shipping zones' };
+    console.log('Data in the database:');
+    for (const [table, label] of Object.entries(tables)) {
+      const result = await client.query(`SELECT COUNT(*) FROM ${table}`);
+      console.log(`  ✅ ${result.rows[0].count} ${label}`);
+    }
 
     console.log('\nNext step:');
     console.log('Create vendor account: node scripts/createVendor.js\n');

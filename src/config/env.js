@@ -9,6 +9,9 @@ export const config = {
   port: parseInt(process.env.PORT || '5000', 10),
   apiVersion: process.env.API_VERSION || 'v1',
   
+  // Number of proxies in front of the server (hosting services usually have 1)
+  trustProxy: parseInt(process.env.TRUST_PROXY || (process.env.NODE_ENV === 'production' ? '1' : '0'), 10),
+
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
   
   // Neon PostgreSQL
@@ -40,7 +43,7 @@ export const config = {
   },
   
   jwt: {
-    secret: process.env.JWT_SECRET || 'fallback-secret-change-in-production',
+    secret: process.env.JWT_SECRET?.trim(), // No default: see the check below
   },
   
   rateLimit: {
@@ -57,6 +60,13 @@ export const config = {
   isProduction: process.env.NODE_ENV === 'production',
 };
 
+// Logins are signed with JWT_SECRET. A missing or publicly known value would let
+// anyone make a fake login, so the server does not start without a real one.
+const KNOWN_SECRETS = ['fallback-secret-change-in-production', 'your_secure_random_jwt_secret_min_32_chars'];
+if (!config.jwt.secret || KNOWN_SECRETS.includes(config.jwt.secret)) {
+  throw new Error('JWT_SECRET is missing or is still the sample value. Set a long random JWT_SECRET in the environment (.env).');
+}
+
 // Validate required environment variables
 const requiredEnvVars = [
   'DATABASE_URL',
@@ -69,8 +79,6 @@ const requiredEnvVars = [
 ];
 
 if (config.isProduction) {
-  requiredEnvVars.push('JWT_SECRET'); // Require JWT_SECRET in production
-  
   const missing = requiredEnvVars.filter((key) => !process.env[key]);
   if (missing.length > 0) {
     throw new Error(`Missing required environment variables: ${missing.join(', ')}`);

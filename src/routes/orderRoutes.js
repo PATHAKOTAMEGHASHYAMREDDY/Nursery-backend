@@ -2,7 +2,10 @@ import express from 'express';
 import { query } from '../config/database.js';
 import pool from '../config/database.js';
 import { authenticate } from '../middlewares/auth.js';
-import { notifyNewOrder } from '../utils/notifications.js';
+import { trackingLimiter } from '../middlewares/rateLimit.js';
+import { parsePaging } from '../utils/listParams.js';
+import { addStatusHistory, recordStockChanges, releaseOrder } from '../utils/orderHelpers.js';
+import { withTaxAmount } from '../utils/pricing.js';
 
 const router = express.Router();
 
@@ -10,8 +13,8 @@ const router = express.Router();
 router.get('/', authenticate, async (req, res) => {
   try {
     const userId = req.user.id;
-    const { page = 1, limit = 10, status } = req.query;
-    const offset = (page - 1) * limit;
+    const { status } = req.query;
+    const { page, limit, offset } = parsePaging(req.query, 10);
 
     // Build query with optional status filter
     let queryText = `
@@ -43,7 +46,7 @@ router.get('/', authenticate, async (req, res) => {
       ORDER BY o.created_at DESC
       LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
     `;
-    queryParams.push(parseInt(limit), offset);
+    queryParams.push(limit, offset);
 
     // Get total count
     let countQuery = 'SELECT COUNT(*)::integer as count FROM orders WHERE user_id = $1';
@@ -86,8 +89,8 @@ router.get('/', authenticate, async (req, res) => {
       success: true,
       orders: ordersWithItems,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page,
+        limit,
         total,
         pages: totalPages
       }
@@ -97,7 +100,6 @@ router.get('/', authenticate, async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to fetch orders',
-      error: error.message
     });
   }
 });
@@ -150,7 +152,7 @@ router.get('/:identifier', authenticate, async (req, res) => {
 
     res.json({
       success: true,
-      order
+      order: withTaxAmount(order)
     });
   } catch (error) {
     console.error('Get order detail error:', error);
@@ -173,7 +175,7 @@ router.post('/:orderId/cancel', authenticate, async (req, res) => {
     const { reason } = req.body;
 
     // Check if order exists and belongs to user
-    const orderQuery = 'SELECT * FROM orders WHERE id = $1 AND user_id = $2 FOR UPDATE';
+    const orderQuery = 'SELECT * FROM orders WHERE id::text = $1 AND user_id = $2 FOR UPDATE';
     const orderResult = await client.query(orderQuery, [orderId, userId]);
 
     if (orderResult.rows.length === 0) {
@@ -187,7 +189,7 @@ router.post('/:orderId/cancel', authenticate, async (req, res) => {
     const order = orderResult.rows[0];
 
     // Check if order can be cancelled (fix: include 'pending' for COD orders)
-    if (!['pending', 'paid', 'processing'].includes(order.status)) {
+    if (!['pending', 'confirmed', 'paid'].includes(order.status)) {
       await client.query('ROLLBACK');
       return res.status(400).json({
         success: false,
@@ -195,16 +197,8 @@ router.post('/:orderId/cancel', authenticate, async (req, res) => {
       });
     }
 
-    // SECURITY FIX: Restore stock when order is cancelled
-    const orderItemsQuery = `SELECT product_id, quantity FROM order_items WHERE order_id = $1`;
-    const orderItems = await client.query(orderItemsQuery, [orderId]);
-    
-    for (const item of orderItems.rows) {
-      await client.query(
-        'UPDATE products SET stock_quantity = stock_quantity + $1 WHERE id = $2',
-        [item.quantity, item.product_id]
-      );
-    }
+    // Put stock and coupon back
+    const stockChanges = await releaseOrder(client, orderId);
 
     // Build update query - initiate refund if order was paid
     let updateQuery = `
@@ -234,25 +228,17 @@ router.post('/:orderId/cancel', authenticate, async (req, res) => {
     updateQuery += ` WHERE id = $1 RETURNING *`;
     const updateResult = await client.query(updateQuery, updateParams);
 
-    // Add to order status history (fix: previously ignored)
-    try {
-      await client.query(
-        `INSERT INTO order_status_history (order_id, status, notes, changed_by)
-         VALUES ($1, $2, $3, $4)`,
-        [orderId, 'cancelled', reason || 'Cancelled by customer', userId]
-      );
-    } catch (historyError) {
-      // Don't fail the cancellation if history insert fails (table might not exist)
-      console.warn('Failed to insert order status history:', historyError.message);
-    }
+    await addStatusHistory(client, orderId, 'cancelled', reason || 'Cancelled by customer', userId);
 
     await client.query('COMMIT');
 
     res.json({
       success: true,
       message: 'Order cancelled successfully',
-      order: updateResult.rows[0]
+      order: withTaxAmount(updateResult.rows[0])
     });
+
+    recordStockChanges(stockChanges, userId);
   } catch (error) {
     await client.query('ROLLBACK');
     console.error('Cancel order error:', error);
@@ -269,7 +255,7 @@ router.post('/:orderId/cancel', authenticate, async (req, res) => {
  * Track order by order number and email (public route)
  * POST /api/v1/orders/track
  */
-router.post('/track', async (req, res) => {
+router.post('/track', trackingLimiter, async (req, res) => {
   try {
     const { order_number, email } = req.body;
 
@@ -290,7 +276,7 @@ router.post('/track', async (req, res) => {
       WHERE o.order_number = $1 AND LOWER(p.email) = LOWER($2)
     `;
 
-    const orderResult = await query(orderQuery, [order_number, email]);
+    const orderResult = await query(orderQuery, [String(order_number).trim().replace(/^#/, ''), String(email).trim()]);
 
     if (orderResult.rows.length === 0) {
       return res.status(404).json({
@@ -323,7 +309,7 @@ router.post('/track', async (req, res) => {
     res.json({
       success: true,
       order: {
-        ...order,
+        ...withTaxAmount(order),
         total_amount: parseFloat(order.total_amount),
         subtotal: parseFloat(order.subtotal),
         discount_amount: parseFloat(order.discount_amount),

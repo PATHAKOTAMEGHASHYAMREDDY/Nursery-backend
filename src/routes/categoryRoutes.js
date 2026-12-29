@@ -1,5 +1,6 @@
 import express from 'express';
 import { query } from '../config/database.js';
+import { buildProductFilters, parsePaging, productOrderBy } from '../utils/listParams.js';
 
 const router = express.Router();
 
@@ -25,7 +26,7 @@ router.get('/', async (req, res) => {
 
     if (includeCount === 'true') {
       categoryQuery += `,
-        (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_active = true) as product_count
+        (SELECT COUNT(*)::int FROM products p WHERE p.category_id = c.id AND p.is_active = true) as product_count
       `;
     }
 
@@ -68,7 +69,7 @@ router.get('/:slug', async (req, res) => {
         c.is_active,
         c.created_at,
         c.updated_at,
-        (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_active = true) as product_count
+        (SELECT COUNT(*)::int FROM products p WHERE p.category_id = c.id AND p.is_active = true) as product_count
       FROM categories c
       WHERE c.slug = $1 AND c.is_active = true
     `;
@@ -102,14 +103,8 @@ router.get('/:slug', async (req, res) => {
 router.get('/:slug/products', async (req, res) => {
   try {
     const { slug } = req.params;
-    const {
-      page = 1,
-      limit = 12,
-      sortBy = 'createdAt',
-      sortOrder = 'desc'
-    } = req.query;
-
-    const offset = (page - 1) * limit;
+    const { sortBy = 'createdAt', sortOrder = 'desc' } = req.query;
+    const { page, limit, offset } = parsePaging(req.query, 12);
 
     // Get category first
     const categoryResult = await query(
@@ -126,16 +121,9 @@ router.get('/:slug/products', async (req, res) => {
 
     const categoryId = categoryResult.rows[0].id;
 
-    // Get products
-    const sortColumns = {
-      createdAt: 'p.created_at',
-      name: 'p.name',
-      price: 'p.sale_price',
-      rating: 'average_rating'
-    };
-
-    const sortColumn = sortColumns[sortBy] || 'p.created_at';
-    const order = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+    // The same filters are used for the list and for the total count
+    const params = [categoryId];
+    const where = `WHERE p.category_id = $1 AND p.is_active = true${buildProductFilters(req.query, params)}`;
 
     const productsQuery = `
       SELECT 
@@ -143,6 +131,7 @@ router.get('/:slug/products', async (req, res) => {
         p.name,
         p.slug,
         p.description,
+        p.mrp,
         p.mrp as price,
         p.mrp as original_price,
         p.sale_price,
@@ -163,29 +152,26 @@ router.get('/:slug/products', async (req, res) => {
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
       LEFT JOIN reviews r ON p.id = r.product_id AND r.is_approved = true AND r.is_visible = true
-      WHERE p.category_id = $1 AND p.is_active = true
+      ${where}
       GROUP BY p.id, c.id, c.name, c.slug
-      ORDER BY ${sortColumn} ${order}
-      LIMIT $2 OFFSET $3
+      ${productOrderBy(sortBy, sortOrder)}
+      LIMIT $${params.length + 1} OFFSET $${params.length + 2}
     `;
 
-    const productsResult = await query(productsQuery, [categoryId, limit, offset]);
+    const countQuery = `SELECT COUNT(*) as total FROM products p ${where}`;
 
-    // Get total count
-    const countQuery = `
-      SELECT COUNT(*) as total
-      FROM products
-      WHERE category_id = $1 AND is_active = true
-    `;
-    const countResult = await query(countQuery, [categoryId]);
+    const [productsResult, countResult] = await Promise.all([
+      query(productsQuery, [...params, limit, offset]),
+      query(countQuery, params)
+    ]);
     const total = parseInt(countResult.rows[0].total);
 
     res.json({
       success: true,
       products: productsResult.rows,
       pagination: {
-        currentPage: parseInt(page),
-        limit: parseInt(limit),
+        currentPage: page,
+        limit,
         totalItems: total,
         totalPages: Math.ceil(total / limit)
       }

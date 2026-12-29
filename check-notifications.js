@@ -49,7 +49,7 @@ async function checkNotifications() {
     // Check 3: Count vendors
     console.log('3️⃣ Checking vendors...');
     const vendorCount = await pool.query(`
-      SELECT COUNT(*) as count FROM profiles WHERE role = 'vendor';
+      SELECT COUNT(*) as count FROM vendor_profile;
     `);
     console.log(`   ✅ Found ${vendorCount.rows[0].count} vendor(s)\n`);
 
@@ -99,7 +99,7 @@ async function checkNotifications() {
           vn.created_at,
           p.email as vendor_email
         FROM vendor_notifications vn
-        JOIN profiles p ON vn.vendor_id = p.id
+        JOIN vendor_profile p ON vn.vendor_id = p.id
         ORDER BY vn.created_at DESC
         LIMIT 5;
       `);

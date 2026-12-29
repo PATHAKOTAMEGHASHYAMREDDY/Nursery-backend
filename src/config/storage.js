@@ -1,7 +1,7 @@
 import { S3Client, PutObjectCommand, DeleteObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { config } from './env.js';
-import { generateId } from '../utils/helpers.js';
+import crypto from 'crypto';
 
 // Initialize S3 client for Neon Object Storage
 export const s3Client = new S3Client({
@@ -35,7 +35,7 @@ export const uploadFile = async (fileBuffer, folder, mimeType) => {
   try {
     // Generate unique filename
     const extension = mimeType.split('/')[1];
-    const filename = `${generateId('img')}.${extension}`;
+    const filename = `img_${crypto.randomUUID()}.${extension}`;
     const key = `${folder}${filename}`;
 
     const command = new PutObjectCommand({

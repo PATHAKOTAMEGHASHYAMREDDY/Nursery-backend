@@ -1,7 +1,54 @@
 import express from 'express';
-import { query } from '../../config/database.js';
+import { query, transaction } from '../../config/database.js';
+import { parsePaging } from '../../utils/listParams.js';
+import { addStatusHistory, recordStockChanges, releaseOrder } from '../../utils/orderHelpers.js';
+import { withTaxAmount } from '../../utils/pricing.js';
 
 const router = express.Router();
+
+const ORDER_STATUSES = ['pending', 'confirmed', 'paid', 'shipped', 'delivered', 'cancelled'];
+
+/**
+ * What the vendor can change each status to.
+ * Online orders are sent only after payment. Cash on delivery orders are paid at the door.
+ */
+const allowedStatuses = (order) => {
+  const isCOD = order.payment_method === 'cod';
+  const next = {
+    pending: isCOD ? ['confirmed', 'shipped', 'cancelled'] : ['cancelled'],
+    confirmed: isCOD ? ['shipped', 'delivered', 'cancelled'] : ['cancelled'],
+    paid: ['shipped', 'delivered', 'cancelled'],
+    shipped: ['delivered', 'cancelled'],
+    delivered: [],
+    cancelled: [],
+  };
+  return next[order.status] || [];
+};
+
+/** An error with a message for the vendor */
+const requestError = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+
+const sendError = (res, error, fallbackMessage) => {
+  if (error.statusCode) {
+    return res.status(error.statusCode).json({ success: false, message: error.message });
+  }
+  console.error(`${fallbackMessage}:`, error);
+  return res.status(500).json({ success: false, message: fallbackMessage });
+};
+
+const parseDeliveryDate = (value) => {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) throw requestError(400, 'Expected delivery date is not valid');
+  return date;
+};
+
+/** Read the order and lock it, so two requests cannot change it at the same time */
+const lockOrder = async (client, id) => {
+  const result = await client.query('SELECT * FROM orders WHERE id::text = $1 FOR UPDATE', [id]);
+  if (result.rows.length === 0) throw requestError(404, 'Order not found');
+  return result.rows[0];
+};
 
 /**
  * Get all orders for vendor with filters
@@ -9,8 +56,8 @@ const router = express.Router();
  */
 router.get('/', async (req, res) => {
   try {
-    const { page = 1, limit = 20, status, payment_status, search } = req.query;
-    const offset = (page - 1) * limit;
+    const { status, payment_status, search } = req.query;
+    const { page, limit, offset } = parsePaging(req.query);
 
     let queryText = `
       SELECT 
@@ -46,7 +93,7 @@ router.get('/', async (req, res) => {
     }
 
     queryText += ` ORDER BY o.created_at DESC LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`;
-    queryParams.push(parseInt(limit), offset);
+    queryParams.push(limit, offset);
 
     // Count query
     let countQuery = 'SELECT COUNT(*) FROM orders o WHERE 1=1';
@@ -82,8 +129,8 @@ router.get('/', async (req, res) => {
       success: true,
       orders: ordersResult.rows,
       pagination: {
-        page: parseInt(page),
-        limit: parseInt(limit),
+        page,
+        limit,
         total,
         pages: totalPages
       }
@@ -128,9 +175,10 @@ router.get('/:id', async (req, res) => {
     const historyQuery = `
       SELECT 
         h.*,
-        p.full_name as changed_by_name
+        COALESCE(p.full_name, v.full_name) as changed_by_name
       FROM order_status_history h
       LEFT JOIN profiles p ON h.changed_by = p.id
+      LEFT JOIN vendor_profile v ON h.changed_by = v.id
       WHERE h.order_id = $1
       ORDER BY h.created_at DESC
     `;
@@ -148,7 +196,8 @@ router.get('/:id', async (req, res) => {
       });
     }
 
-    const order = orderResult.rows[0];
+    const order = withTaxAmount(orderResult.rows[0]);
+    order.allowed_statuses = allowedStatuses(order);
     order.items = itemsResult.rows;
     order.status_history = historyResult.rows;
 
@@ -172,217 +221,145 @@ router.get('/:id', async (req, res) => {
 router.put('/:id/status', async (req, res) => {
   try {
     const { id } = req.params;
-    const { status, notes, expected_delivery_date } = req.body;
+    const { status, notes } = req.body;
 
-    console.log('Update order status request:', { id, status, notes, expected_delivery_date });
-
-    // Define valid statuses and allowed transitions
-    const validStatuses = ['pending', 'confirmed', 'paid', 'shipped', 'delivered', 'cancelled'];
-    
-    // Vendor can only update to 'shipped' and 'delivered' statuses
-    const vendorAllowedStatuses = ['shipped', 'delivered', 'cancelled'];
-    
-    if (!status || !validStatuses.includes(status)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid status. Valid statuses are: ' + validStatuses.join(', ')
-      });
+    if (!ORDER_STATUSES.includes(status)) {
+      throw requestError(400, 'Invalid status. Valid statuses are: ' + ORDER_STATUSES.join(', '));
     }
+    const deliveryDate = parseDeliveryDate(req.body.expected_delivery_date);
 
-    if (!vendorAllowedStatuses.includes(status)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Vendors can only update status to: shipped, delivered, or cancelled'
-      });
-    }
+    let stockChanges = [];
 
-    // Check if order exists (use FOR UPDATE to prevent concurrent modifications)
-    const orderCheck = await query('SELECT id, status FROM orders WHERE id = $1 FOR UPDATE', [id]);
-    if (orderCheck.rows.length === 0) {
-      return res.status(404).json({
-        success: false,
-        message: 'Order not found'
-      });
-    }
+    // Everything is saved together, or nothing is
+    const updated = await transaction(async (client) => {
+      const order = await lockOrder(client, id);
+      const allowed = allowedStatuses(order);
 
-    const currentStatus = orderCheck.rows[0].status;
-    console.log('Current order status:', currentStatus);
-
-    // Validate status transitions
-    const validTransitions = {
-      'pending': ['confirmed', 'cancelled'],
-      'confirmed': ['paid', 'cancelled'],
-      'paid': ['shipped', 'delivered', 'cancelled'], // Allow direct delivery
-      'shipped': ['delivered', 'cancelled'],
-      'delivered': [], // Can't change from delivered
-      'cancelled': []  // Can't change from cancelled
-    };
-
-    if (validTransitions[currentStatus] && !validTransitions[currentStatus].includes(status)) {
-      return res.status(400).json({
-        success: false,
-        message: `Cannot change status from ${currentStatus} to ${status}. Valid transitions: ${validTransitions[currentStatus].join(', ') || 'none'}`
-      });
-    }
-
-    // Build update query based on status
-    let updateQuery = `UPDATE orders SET status = $1, updated_at = NOW()`;
-    const updateParams = [status];
-    let paramIndex = 2;
-
-    // Add timestamp updates based on status
-    if (status === 'shipped') {
-      updateQuery += `, shipped_at = NOW()`;
-      
-      // If expected_delivery_date is provided, update it
-      if (expected_delivery_date) {
-        updateQuery += `, expected_delivery_date = $${paramIndex}`;
-        updateParams.push(expected_delivery_date);
-        paramIndex++;
-      }
-    } else if (status === 'delivered') {
-      updateQuery += `, delivered_at = NOW()`;
-    } else if (status === 'cancelled') {
-      updateQuery += `, cancelled_at = NOW()`;
-      
-      // If order was paid, initiate refund
-      const orderData = await query('SELECT * FROM orders WHERE id = $1', [id]);
-      if (orderData.rows.length > 0 && orderData.rows[0].payment_status === 'completed') {
-        updateQuery += `, refund_status = 'pending', refund_amount = total_amount, refund_initiated_at = NOW()`;
-        if (notes) {
-          updateQuery += `, refund_reason = $${paramIndex}`;
-          updateParams.push(notes);
-          paramIndex++;
-        }
-      }
-
-      // SECURITY FIX: Restore stock when order is cancelled
-      const orderItemsQuery = `SELECT product_id, quantity FROM order_items WHERE order_id = $1`;
-      const orderItems = await query(orderItemsQuery, [id]);
-      
-      for (const item of orderItems.rows) {
-        await query(
-          'UPDATE products SET stock_quantity = stock_quantity + $1 WHERE id = $2',
-          [item.quantity, item.product_id]
+      if (!allowed.includes(status)) {
+        throw requestError(
+          400,
+          `Cannot change status from ${order.status} to ${status}. Valid transitions: ${allowed.join(', ') || 'none'}`
         );
       }
-    }
 
-    updateQuery += ` WHERE id = $${paramIndex} RETURNING *`;
-    updateParams.push(id);
+      const changes = ['status = $1', 'updated_at = NOW()'];
+      const params = [status];
+      const set = (column, value) => {
+        params.push(value);
+        changes.push(`${column} = $${params.length}`);
+      };
 
-    console.log('Update query:', updateQuery);
-    console.log('Update params:', updateParams);
+      if (status === 'confirmed') {
+        changes.push('confirmed_at = NOW()');
+      } else if (status === 'shipped') {
+        changes.push('shipped_at = NOW()');
+        if (deliveryDate) set('expected_delivery_date', deliveryDate);
+      } else if (status === 'delivered') {
+        changes.push('delivered_at = NOW()');
+        // Cash is collected at the door
+        if (order.payment_method === 'cod' && order.payment_status === 'pending') {
+          changes.push(`payment_status = 'completed'`, 'payment_completed_at = NOW()');
+        }
+      } else if (status === 'cancelled') {
+        changes.push('cancelled_at = NOW()');
+        // If order was paid, initiate refund
+        if (order.payment_status === 'completed') {
+          changes.push(`refund_status = 'pending'`, 'refund_amount = total_amount', 'refund_initiated_at = NOW()');
+          if (notes) set('refund_reason', notes);
+        }
+        stockChanges = await releaseOrder(client, order.id);
+      }
 
-    const result = await query(updateQuery, updateParams);
+      params.push(order.id);
+      const result = await client.query(
+        `UPDATE orders SET ${changes.join(', ')} WHERE id = $${params.length} RETURNING *`,
+        params
+      );
 
-    // Add to status history
-    const historyQuery = `
-      INSERT INTO order_status_history (order_id, status, notes, changed_by)
-      VALUES ($1, $2, $3, $4)
-      RETURNING *
-    `;
+      await addStatusHistory(
+        client,
+        order.id,
+        status,
+        notes || `Status changed from ${order.status} to ${status}`,
+        req.user?.id || null
+      );
 
-    const historyNotes = notes || `Status changed from ${currentStatus} to ${status}`;
-    await query(historyQuery, [id, status, historyNotes, req.user?.id || null]);
+      return result.rows[0];
+    });
 
     res.json({
       success: true,
       message: 'Order status updated successfully',
-      order: result.rows[0]
+      order: { ...withTaxAmount(updated), allowed_statuses: allowedStatuses(updated) }
     });
+
+    recordStockChanges(stockChanges, req.user?.id || null);
   } catch (error) {
-    console.error('Update order status error:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to update order status',
-      error: error.message,
-      detail: error.detail
-    });
+    sendError(res, error, 'Failed to update order status');
   }
 });
 
 /**
- * Update shipping info and mark as shipped
+ * Save courier details. Marks the order as shipped the first time,
+ * and only corrects the details if it is already shipped.
  * PUT /api/v1/vendor/orders/:id/shipping
  */
 router.put('/:id/shipping', async (req, res) => {
   try {
     const { id } = req.params;
-    const { courier_name, tracking_number, expected_delivery_date } = req.body;
+    const courierName = String(req.body.courier_name || '').trim();
+    const trackingNumber = String(req.body.tracking_number || '').trim();
 
-    if (!courier_name || !tracking_number) {
-      return res.status(400).json({
-        success: false,
-        message: 'Courier name and tracking number are required'
-      });
+    if (!courierName || !trackingNumber) {
+      throw requestError(400, 'Courier name and tracking number are required');
     }
+    const deliveryDate = parseDeliveryDate(req.body.expected_delivery_date);
 
-    // Check if order exists and is in 'paid' status
-    const orderCheck = await query('SELECT id, status FROM orders WHERE id = $1', [id]);
-    if (orderCheck.rows.length === 0) {
-      return res.status(404).json({
-        success: false,
-        message: 'Order not found'
-      });
-    }
+    const { updated, isCorrection } = await transaction(async (client) => {
+      const order = await lockOrder(client, id);
+      const isCorrection = order.status === 'shipped';
 
-    const currentStatus = orderCheck.rows[0].status;
+      if (!isCorrection && !allowedStatuses(order).includes('shipped')) {
+        throw requestError(
+          400,
+          `Cannot ship order in '${order.status}' status.${order.payment_method === 'cod' ? '' : " Order must be in 'paid' status."}`
+        );
+      }
 
-    if (currentStatus !== 'paid') {
-      return res.status(400).json({
-        success: false,
-        message: `Cannot ship order in '${currentStatus}' status. Order must be in 'paid' status.`
-      });
-    }
+      const result = await client.query(
+        `UPDATE orders
+         SET courier_name = $1,
+             tracking_number = $2,
+             expected_delivery_date = COALESCE($3, expected_delivery_date),
+             status = 'shipped',
+             shipped_at = COALESCE(shipped_at, NOW()),
+             updated_at = NOW()
+         WHERE id = $4
+         RETURNING *`,
+        [courierName, trackingNumber, deliveryDate, order.id]
+      );
 
-    // Update shipping info and mark as shipped
-    const updateQuery = `
-      UPDATE orders
-      SET 
-        courier_name = $1,
-        tracking_number = $2,
-        expected_delivery_date = $3,
-        status = 'shipped',
-        shipped_at = NOW(),
-        updated_at = NOW()
-      WHERE id = $4
-      RETURNING *
-    `;
+      const expected = deliveryDate
+        ? `. Expected delivery: ${deliveryDate.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}`
+        : '';
+      await addStatusHistory(
+        client,
+        order.id,
+        'shipped',
+        `${isCorrection ? 'Shipping details updated:' : 'Order shipped via'} ${courierName}. Tracking: ${trackingNumber}${expected}`,
+        req.user?.id || null
+      );
 
-    const result = await query(updateQuery, [
-      courier_name, 
-      tracking_number, 
-      expected_delivery_date || null,
-      id
-    ]);
-
-    // Add to status history
-    const historyQuery = `
-      INSERT INTO order_status_history (order_id, status, notes, changed_by)
-      VALUES ($1, $2, $3, $4)
-    `;
-
-    const notes = `Order shipped via ${courier_name}. Tracking: ${tracking_number}${expected_delivery_date ? `. Expected delivery: ${new Date(expected_delivery_date).toLocaleDateString()}` : ''}`;
-    
-    await query(historyQuery, [
-      id,
-      'shipped',
-      notes,
-      req.user?.id || null
-    ]);
+      return { updated: result.rows[0], isCorrection };
+    });
 
     res.json({
       success: true,
-      message: 'Order marked as shipped successfully',
-      order: result.rows[0]
+      message: isCorrection ? 'Shipping details updated successfully' : 'Order marked as shipped successfully',
+      order: { ...withTaxAmount(updated), allowed_statuses: allowedStatuses(updated) }
     });
   } catch (error) {
-    console.error('Update shipping info error:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to update shipping info'
-    });
+    sendError(res, error, 'Failed to update shipping info');
   }
 });
 
@@ -423,7 +400,6 @@ router.put('/:id/refund-complete', async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to complete refund',
-      error: error.message
     });
   }
 });

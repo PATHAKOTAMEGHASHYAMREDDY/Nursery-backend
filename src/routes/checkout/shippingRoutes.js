@@ -46,7 +46,6 @@ router.post('/shipping-rate', async (req, res) => {
     res.status(500).json({ 
       success: false, 
       message: 'Failed to fetch shipping rate',
-      error: error.message 
     });
   }
 });
@@ -71,7 +70,6 @@ router.get('/available-states', async (req, res) => {
     res.status(500).json({ 
       success: false, 
       message: 'Failed to fetch available states',
-      error: error.message 
     });
   }
 });

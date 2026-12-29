@@ -2,38 +2,27 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import { query } from '../config/database.js';
 import { authenticate } from '../middlewares/auth.js';
+import { createLoginToken } from '../utils/loginToken.js';
+import { findAccountById, savePassword, saveDetails } from '../utils/accounts.js';
 
 const router = express.Router();
 
 // Get user profile
 router.get('/', authenticate, async (req, res) => {
   try {
-    const userId = req.user.id;
+    const account = await findAccountById(req.user.id);
 
-    const profileQuery = `
-      SELECT 
-        id,
-        email,
-        full_name,
-        phone,
-        role,
-        created_at,
-        updated_at
-      FROM profiles
-      WHERE id = $1
-    `;
-    const result = await query(profileQuery, [userId]);
-
-    if (result.rows.length === 0) {
+    if (!account) {
       return res.status(404).json({
         success: false,
         message: 'Profile not found'
       });
     }
 
+    const { password_hash, ...profile } = account;
     res.json({
       success: true,
-      profile: result.rows[0]
+      profile
     });
   } catch (error) {
     console.error('Get profile error:', error);
@@ -47,7 +36,6 @@ router.get('/', authenticate, async (req, res) => {
 // Update user profile
 router.put('/', authenticate, async (req, res) => {
   try {
-    const userId = req.user.id;
     const { full_name, phone } = req.body;
 
     // Validate input
@@ -58,25 +46,9 @@ router.put('/', authenticate, async (req, res) => {
       });
     }
 
-    const updateQuery = `
-      UPDATE profiles
-      SET 
-        full_name = $1,
-        phone = $2,
-        updated_at = NOW()
-      WHERE id = $3
-      RETURNING 
-        id,
-        email,
-        full_name,
-        phone,
-        role,
-        created_at,
-        updated_at
-    `;
-    const result = await query(updateQuery, [full_name.trim(), phone || null, userId]);
+    const profile = await saveDetails(req.user, { fullName: full_name.trim(), phone: phone || null });
 
-    if (result.rows.length === 0) {
+    if (!profile) {
       return res.status(404).json({
         success: false,
         message: 'Profile not found'
@@ -86,7 +58,7 @@ router.put('/', authenticate, async (req, res) => {
     res.json({
       success: true,
       message: 'Profile updated successfully',
-      profile: result.rows[0]
+      profile
     });
   } catch (error) {
     console.error('Update profile error:', error);
@@ -100,7 +72,6 @@ router.put('/', authenticate, async (req, res) => {
 // Change password
 router.post('/change-password', authenticate, async (req, res) => {
   try {
-    const userId = req.user.id;
     const { current_password, new_password } = req.body;
 
     // Validate input
@@ -119,10 +90,9 @@ router.post('/change-password', authenticate, async (req, res) => {
     }
 
     // Get current password hash
-    const userQuery = 'SELECT password_hash FROM profiles WHERE id = $1';
-    const userResult = await query(userQuery, [userId]);
+    const account = await findAccountById(req.user.id);
 
-    if (userResult.rows.length === 0) {
+    if (!account) {
       return res.status(404).json({
         success: false,
         message: 'User not found'
@@ -132,7 +102,7 @@ router.post('/change-password', authenticate, async (req, res) => {
     // Verify current password
     const isValidPassword = await bcrypt.compare(
       current_password,
-      userResult.rows[0].password_hash
+      account.password_hash
     );
 
     if (!isValidPassword) {
@@ -147,18 +117,13 @@ router.post('/change-password', authenticate, async (req, res) => {
     const newPasswordHash = await bcrypt.hash(new_password, saltRounds);
 
     // Update password
-    const updateQuery = `
-      UPDATE profiles
-      SET 
-        password_hash = $1,
-        updated_at = NOW()
-      WHERE id = $2
-    `;
-    await query(updateQuery, [newPasswordHash, userId]);
+    await savePassword(req.user, newPasswordHash);
 
     res.json({
       success: true,
-      message: 'Password changed successfully'
+      message: 'Password changed successfully',
+      // Older logins stop working, so this device gets a new one
+      token: createLoginToken(req.user, newPasswordHash)
     });
   } catch (error) {
     console.error('Change password error:', error);
@@ -174,8 +139,6 @@ router.get('/stats', authenticate, async (req, res) => {
   try {
     const userId = req.user.id;
     
-    console.log('Getting stats for user:', userId);
-
     // Get order statistics
     const statsQuery = `
       SELECT 
@@ -183,7 +146,7 @@ router.get('/stats', authenticate, async (req, res) => {
         COUNT(*) FILTER (WHERE status = 'shipped')::integer as shipped_orders,
         COUNT(*) FILTER (WHERE status = 'delivered')::integer as delivered_orders,
         COUNT(*)::integer as total_orders,
-        COALESCE(SUM(total_amount::numeric) FILTER (WHERE status IN ('paid', 'shipped', 'delivered')), 0)::numeric as total_spent
+        COALESCE(SUM(total_amount::numeric) FILTER (WHERE payment_status = 'completed' AND status != 'cancelled'), 0)::numeric as total_spent
       FROM orders
       WHERE user_id = $1
     `;
@@ -192,6 +155,15 @@ router.get('/stats', authenticate, async (req, res) => {
     // Get address count
     const addressQuery = 'SELECT COUNT(*)::integer as address_count FROM addresses WHERE user_id = $1';
     const addressResult = await query(addressQuery, [userId]);
+
+    // Get wishlist count
+    const wishlistQuery = `
+      SELECT COUNT(*)::integer as wishlist_count
+      FROM wishlist_items wi
+      JOIN wishlists w ON wi.wishlist_id = w.id
+      WHERE w.user_id = $1
+    `;
+    const wishlistResult = await query(wishlistQuery, [userId]);
 
     const stats = statsResult.rows[0];
     
@@ -204,11 +176,9 @@ router.get('/stats', authenticate, async (req, res) => {
         delivered_orders: parseInt(stats.delivered_orders) || 0,
         total_spent: parseFloat(stats.total_spent) || 0,
         address_count: parseInt(addressResult.rows[0].address_count) || 0,
-        wishlist_count: 0 // Wishlist feature not implemented yet
+        wishlist_count: wishlistResult.rows[0].wishlist_count || 0
       }
     };
-    
-    console.log('Sending response:', responseData);
     
     res.json(responseData);
   } catch (error) {

@@ -1,5 +1,6 @@
 import express from 'express';
 import { query } from '../config/database.js';
+import { buildProductFilters, parsePaging, productOrderBy } from '../utils/listParams.js';
 
 const router = express.Router();
 
@@ -9,24 +10,20 @@ const router = express.Router();
  */
 router.get('/', async (req, res) => {
   try {
-    const {
-      page = 1,
-      limit = 12,
-      category,
-      search,
-      minPrice,
-      maxPrice,
-      sortBy = 'createdAt',
-      sortOrder = 'desc',
-      inStock
-    } = req.query;
+    const { category, sortBy = 'createdAt', sortOrder = 'desc' } = req.query;
+    const { page, limit, offset } = parsePaging(req.query, 12);
 
-    const offset = (page - 1) * limit;
+    // The same filters are used for the list and for the total count
     const params = [];
-    let paramIndex = 1;
+    let where = ' WHERE p.is_active = true';
+    if (category) {
+      params.push(category);
+      where += ` AND c.slug = $${params.length}`;
+    }
+    where += buildProductFilters(req.query, params);
 
     // Base query with joins
-    let productQuery = `
+    const productQuery = `
       SELECT 
         p.id,
         p.name,
@@ -58,105 +55,31 @@ router.get('/', async (req, res) => {
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
       LEFT JOIN reviews r ON p.id = r.product_id AND r.is_approved = true AND r.is_visible = true
-      WHERE p.is_active = true
-    `;
-
-    // Category filter
-    if (category) {
-      params.push(category);
-      productQuery += ` AND c.slug = $${paramIndex++}`;
-    }
-
-    // Search filter
-    if (search) {
-      params.push(`%${search}%`);
-      productQuery += ` AND (p.name ILIKE $${paramIndex++} OR p.description ILIKE $${paramIndex - 1})`;
-    }
-
-    // Price filters
-    if (minPrice) {
-      params.push(parseFloat(minPrice));
-      productQuery += ` AND p.sale_price >= $${paramIndex++}`;
-    }
-
-    if (maxPrice) {
-      params.push(parseFloat(maxPrice));
-      productQuery += ` AND p.sale_price <= $${paramIndex++}`;
-    }
-
-    // Stock filter
-    if (inStock === 'true') {
-      productQuery += ` AND p.stock_quantity > 0`;
-    }
-
-    // Group by for aggregations
-    productQuery += `
+      ${where}
       GROUP BY p.id, c.id, c.name, c.slug
+      ${productOrderBy(sortBy, sortOrder)}
+      LIMIT $${params.length + 1} OFFSET $${params.length + 2}
     `;
 
-    // Sorting
-    const sortColumns = {
-      createdAt: 'p.created_at',
-      name: 'p.name',
-      price: 'p.sale_price',
-      rating: 'average_rating'
-    };
-
-    const sortColumn = sortColumns[sortBy] || 'p.created_at';
-    const order = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
-    productQuery += ` ORDER BY ${sortColumn} ${order}`;
-
-    // Pagination
-    params.push(limit, offset);
-    productQuery += ` LIMIT $${paramIndex++} OFFSET $${paramIndex++}`;
-
-    // Execute query
-    const result = await query(productQuery, params);
-
-    // Get total count
-    let countQuery = `
-      SELECT COUNT(DISTINCT p.id) as total
+    const countQuery = `
+      SELECT COUNT(*) as total
       FROM products p
       LEFT JOIN categories c ON p.category_id = c.id
-      WHERE p.is_active = true
+      ${where}
     `;
 
-    const countParams = [];
-    let countParamIndex = 1;
-
-    if (category) {
-      countParams.push(category);
-      countQuery += ` AND c.slug = $${countParamIndex++}`;
-    }
-
-    if (search) {
-      countParams.push(`%${search}%`);
-      countQuery += ` AND (p.name ILIKE $${countParamIndex++} OR p.description ILIKE $${countParamIndex - 1})`;
-    }
-
-    if (minPrice) {
-      countParams.push(parseFloat(minPrice));
-      countQuery += ` AND p.sale_price >= $${countParamIndex++}`;
-    }
-
-    if (maxPrice) {
-      countParams.push(parseFloat(maxPrice));
-      countQuery += ` AND p.sale_price <= $${countParamIndex++}`;
-    }
-
-    if (inStock === 'true') {
-      countQuery += ` AND p.stock_quantity > 0`;
-    }
-
-    const countResult = await query(countQuery, countParams);
+    const [result, countResult] = await Promise.all([
+      query(productQuery, [...params, limit, offset]),
+      query(countQuery, params)
+    ]);
     const total = parseInt(countResult.rows[0].total);
 
     res.json({
       success: true,
       products: result.rows,
       pagination: {
-        currentPage: parseInt(page),
-        limit: parseInt(limit),
+        currentPage: page,
+        limit,
         totalItems: total,
         totalPages: Math.ceil(total / limit)
       }
@@ -177,7 +100,7 @@ router.get('/', async (req, res) => {
 router.get('/:productId/related', async (req, res) => {
   try {
     const { productId } = req.params;
-    const { limit = 4 } = req.query;
+    const { limit } = parsePaging(req.query, 4, 24);
 
     // Get the category of the current product
     const categoryQuery = `
@@ -201,6 +124,7 @@ router.get('/:productId/related', async (req, res) => {
         p.name,
         p.slug,
         p.description,
+        p.mrp,
         p.mrp as price,
         p.mrp as original_price,
         p.sale_price,
@@ -264,6 +188,10 @@ router.get('/:slug', async (req, res) => {
         p.mrp::numeric as original_price,
         p.stock_quantity,
         p.weight_kg,
+        p.height_cm,
+        p.bag_size,
+        p.plant_care,
+        p.is_featured,
         p.is_active,
         p.created_at,
         p.updated_at,

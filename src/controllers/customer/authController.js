@@ -1,6 +1,5 @@
 import { asyncHandler } from '../../middlewares/errorHandler.js';
 import {
-  registerCustomer,
   login,
   getUserProfile,
   updateUserProfile,
@@ -8,18 +7,6 @@ import {
   requestPasswordReset,
 } from '../../services/authService.js';
 import { successResponse } from '../../utils/responses.js';
-
-/**
- * Register new customer
- * POST /api/v1/customer/auth/register
- */
-export const register = asyncHandler(async (req, res) => {
-  const { email, password, fullName, phone } = req.body;
-
-  const result = await registerCustomer({ email, password, fullName, phone });
-
-  successResponse(res, result, 'Registration successful', 201);
-});
 
 /**
  * Customer login

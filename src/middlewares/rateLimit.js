@@ -2,6 +2,12 @@ import rateLimit from 'express-rate-limit';
 import { config } from '../config/env.js';
 
 /**
+ * Count per IP + email. Behind a hosting proxy many people can share one IP,
+ * so an IP-only limit on login could block everyone at once.
+ */
+const byIpAndEmail = (req) => `${req.ip}|${String(req.body?.email || '').trim().toLowerCase()}`;
+
+/**
  * General API rate limiter - Configured for 50-100 concurrent users
  * Each user can make ~50-100 requests per session without issues
  */
@@ -22,15 +28,29 @@ export const apiLimiter = rateLimit({
 
 /**
  * Strict rate limiter for auth routes
- * Prevents brute force attacks on login
+ * Prevents brute force attacks on login. Only failed attempts are counted.
  */
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 20, // Increased to 20 for multiple users per IP
+  max: 20,
   skipSuccessfulRequests: true,
+  keyGenerator: byIpAndEmail,
   message: {
     success: false,
     message: 'Too many login attempts, please try again after 15 minutes',
+  },
+});
+
+/**
+ * Rate limiter for sending OTP emails
+ */
+export const otpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 10,
+  keyGenerator: byIpAndEmail,
+  message: {
+    success: false,
+    message: 'Too many OTP requests, please try again after 15 minutes',
   },
 });
 
@@ -39,7 +59,8 @@ export const authLimiter = rateLimit({
  */
 export const trackingLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
-  max: 20, // Increased for multiple users checking orders
+  max: 20,
+  keyGenerator: byIpAndEmail,
   message: {
     success: false,
     message: 'Too many tracking requests, please try again in a minute',
@@ -51,7 +72,8 @@ export const trackingLimiter = rateLimit({
  */
 export const passwordResetLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
-  max: 10, // Increased for shared IPs
+  max: 10,
+  keyGenerator: byIpAndEmail,
   message: {
     success: false,
     message: 'Too many password reset attempts, please try again later',
@@ -63,7 +85,8 @@ export const passwordResetLimiter = rateLimit({
  */
 export const contactLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
-  max: 20, // Increased for multiple users
+  max: 20,
+  keyGenerator: byIpAndEmail,
   message: {
     success: false,
     message: 'Too many messages sent, please try again later',

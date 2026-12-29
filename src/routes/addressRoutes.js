@@ -1,5 +1,6 @@
 import express from 'express';
 import { authenticate } from '../middlewares/auth.js';
+import { customersOnly } from '../middlewares/requireRole.js';
 import pool from '../config/database.js';
 
 const router = express.Router();
@@ -31,7 +32,6 @@ router.get('/', authenticate, async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to fetch addresses',
-      error: error.message,
     });
   }
 });
@@ -70,7 +70,6 @@ router.get('/:id', authenticate, async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to fetch address',
-      error: error.message,
     });
   }
 });
@@ -80,7 +79,7 @@ router.get('/:id', authenticate, async (req, res) => {
  * @desc    Create new address
  * @access  Private
  */
-router.post('/', authenticate, async (req, res) => {
+router.post('/', authenticate, customersOnly, async (req, res) => {
   const client = await pool.connect();
 
   try {
@@ -146,7 +145,6 @@ router.post('/', authenticate, async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to create address',
-      error: error.message,
     });
   } finally {
     client.release();
@@ -246,7 +244,6 @@ router.put('/:id', authenticate, async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to update address',
-      error: error.message,
     });
   } finally {
     client.release();
@@ -281,7 +278,6 @@ router.delete('/:id', authenticate, async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to delete address',
-      error: error.message,
     });
   }
 });
@@ -342,7 +338,6 @@ router.patch('/:id/default', authenticate, async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to set default address',
-      error: error.message,
     });
   } finally {
     client.release();

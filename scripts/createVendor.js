@@ -39,7 +39,7 @@ async function createVendorAccount() {
     console.log('╚════════════════════════════════════════════════════════════════╝\n');
 
     // Get vendor details
-    const email = await question('Enter vendor email: ');
+    const email = (await question('Enter vendor email: ')).trim().toLowerCase(); // login uses lowercase
     const password = await question('Enter vendor password (min 6 characters): ');
     const fullName = await question('Enter vendor full name: ');
     const phone = await question('Enter vendor phone number: ');
@@ -57,7 +57,7 @@ async function createVendorAccount() {
     const hashedPassword = await bcrypt.hash(password, 10);
 
     // Check if vendor already exists
-    const checkResult = await client.query('SELECT id FROM profiles WHERE role = $1', ['vendor']);
+    const checkResult = await client.query('SELECT id FROM vendor_profile');
     
     if (checkResult.rows.length > 0) {
       throw new Error('A vendor account already exists. Only one vendor is allowed.');
@@ -66,15 +66,15 @@ async function createVendorAccount() {
     // Check if email exists
     const emailCheck = await client.query('SELECT id FROM profiles WHERE email = $1', [email]);
     if (emailCheck.rows.length > 0) {
-      throw new Error('Email already exists.');
+      throw new Error('This email is already used by a customer.');
     }
 
     // Insert vendor profile
     const result = await client.query(
-      `INSERT INTO profiles (email, full_name, phone, role, password_hash) 
-       VALUES ($1, $2, $3, $4, $5) 
+      `INSERT INTO vendor_profile (email, full_name, phone, password_hash) 
+       VALUES ($1, $2, $3, $4) 
        RETURNING id`,
-      [email, fullName, phone, 'vendor', hashedPassword]
+      [email, fullName, phone, hashedPassword]
     );
 
     const vendorId = result.rows[0].id;

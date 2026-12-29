@@ -6,10 +6,19 @@ import { errorResponse } from '../utils/responses.js';
  */
 export const errorHandler = (err, req, res, next) => {
   let statusCode = err.statusCode || 500;
-  let message = err.message || 'Internal server error';
+  // Only messages written for people go to the browser. Database and other
+  // technical errors stay in the server log.
+  let message = 'Something went wrong. Please try again.';
+  if (err.isOperational) {
+    message = err.message;
+  } else if (err.type === 'entity.too.large') {
+    message = 'The request is too large';
+  } else if (statusCode < 500) {
+    message = 'Invalid request';
+  }
 
-  // Log error in development
-  if (config.isDevelopment) {
+  // Log every server error, and all errors in development
+  if (statusCode >= 500 || config.isDevelopment) {
     console.error('Error:', {
       name: err.name,
       message: err.message,
@@ -34,12 +43,6 @@ export const errorHandler = (err, req, res, next) => {
     message = 'Invalid CSRF token';
   }
 
-  // Supabase errors
-  if (err.code === 'PGRST') {
-    statusCode = 400;
-    message = 'Database query error';
-  }
-
   // Multer errors (file upload)
   if (err.name === 'MulterError') {
     statusCode = 400;
@@ -50,20 +53,7 @@ export const errorHandler = (err, req, res, next) => {
     }
   }
 
-  // Don't leak error details in production
-  const response = {
-    message,
-  };
-
-  if (err.errors) {
-    response.errors = err.errors;
-  }
-
-  if (config.isDevelopment && err.stack) {
-    response.stack = err.stack;
-  }
-
-  return errorResponse(res, response.message, statusCode, response.errors);
+  return errorResponse(res, message, statusCode, err.isOperational ? err.errors : null);
 };
 
 /**
@@ -72,7 +62,7 @@ export const errorHandler = (err, req, res, next) => {
 export const notFoundHandler = (req, res) => {
   // Don't log headers (may contain sensitive tokens)
   console.log(`❌ 404 Not Found: ${req.method} ${req.originalUrl}`);
-  return errorResponse(res, `Route ${req.originalUrl} not found`, 404);
+  return errorResponse(res, 'Not found', 404);
 };
 
 /**

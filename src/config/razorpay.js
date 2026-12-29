@@ -32,6 +32,24 @@ export const createRazorpayOrder = async (amount, currency = 'INR', notes = {}) 
 };
 
 /**
+ * Fetch a Razorpay order. Tries a few times, because the customer has already paid
+ * when this is called.
+ */
+export const fetchRazorpayOrder = async (orderId, attempts = 3) => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await razorpay.orders.fetch(orderId);
+    } catch (error) {
+      if (attempt >= attempts) {
+        console.error('Error fetching Razorpay order:', error);
+        throw new Error('Failed to check payment amount');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+    }
+  }
+};
+
+/**
  * Verify Razorpay payment signature
  * @param {string} orderId - Razorpay order ID
  * @param {string} paymentId - Razorpay payment ID

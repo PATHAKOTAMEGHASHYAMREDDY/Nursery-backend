@@ -1,15 +1,15 @@
 # GreenLeaf Nursery - Backend API
 
-RESTful API for an online plant nursery e-commerce platform built with Node.js, Express, and Supabase.
+RESTful API for an online plant nursery e-commerce platform built with Node.js, Express, and Neon PostgreSQL.
 
 ## 🛠️ Tech Stack
 
 - **Runtime**: Node.js with ES Modules
 - **Framework**: Express.js
-- **Database**: PostgreSQL via Supabase
-- **Authentication**: Supabase Auth
+- **Database**: PostgreSQL via Neon
+- **Authentication**: JWT and email OTP
 - **Payments**: Razorpay
-- **Storage**: Supabase Storage (images)
+- **Storage**: Neon object storage (images)
 - **Security**: Helmet, CORS, Rate Limiting
 
 ## 📁 Project Structure
@@ -36,76 +36,14 @@ src/
 
 ## 🚀 Getting Started
 
-### Prerequisites
+Follow `README.md` in the main project folder. Short version, after `.env` is filled in:
 
-- Node.js 18+ and npm
-- Supabase account with project created
-- Razorpay account (test mode)
-
-### Installation
-
-1. Install dependencies:
 ```bash
 npm install
+npm run migrate          # creates or updates the tables
+npm run create-vendor    # new database only
+npm run dev              # http://localhost:5001
 ```
-
-2. Create `.env` file from `.env.example`:
-```bash
-cp .env.example .env
-```
-
-3. Update environment variables in `.env`:
-```env
-# Server
-NODE_ENV=development
-PORT=5000
-FRONTEND_URL=http://localhost:5173
-
-# Supabase
-SUPABASE_URL=your_supabase_project_url
-SUPABASE_ANON_KEY=your_supabase_anon_key
-SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
-
-# Razorpay
-RAZORPAY_KEY_ID=your_razorpay_test_key_id
-RAZORPAY_KEY_SECRET=your_razorpay_test_key_secret
-RAZORPAY_WEBHOOK_SECRET=your_webhook_secret
-```
-
-### Database Setup
-
-1. Run the migration in your Supabase SQL editor:
-```bash
-# Copy and execute the contents of:
-supabase/migrations/001_initial_schema.sql
-```
-
-2. Run the seed data:
-```bash
-# Copy and execute the contents of:
-supabase/seed.sql
-```
-
-3. Create vendor account:
-```bash
-node scripts/createVendor.js
-```
-
-Follow the prompts to create the vendor account. Save the credentials securely!
-
-### Development
-
-Start the development server with auto-reload:
-```bash
-npm run dev
-```
-
-Start the production server:
-```bash
-npm start
-```
-
-The API will be available at `http://localhost:5000`
 
 ## 📡 API Endpoints
 
@@ -117,7 +55,6 @@ The API will be available at `http://localhost:5000`
 - `POST /orders/track` - Track order
 
 ### Customer Routes (`/api/v1/customer`)
-- `POST /auth/register` - Register
 - `POST /auth/login` - Login
 - `GET /auth/me` - Get profile
 - `GET /addresses` - List addresses
@@ -143,7 +80,7 @@ The API will be available at `http://localhost:5000`
 
 ## 🔐 Security
 
-- **Authentication**: JWT tokens via Supabase Auth
+- **Authentication**: JWT tokens
 - **Authorization**: Role-based access (customer, vendor)
 - **Rate Limiting**: Protects against abuse
 - **CORS**: Configured for frontend origin
@@ -153,15 +90,16 @@ The API will be available at `http://localhost:5000`
 
 ## 🗄️ Database
 
-The database uses PostgreSQL via Supabase with:
-- 16 tables
+The database uses PostgreSQL via Neon with:
+- 25 tables
 - Foreign keys and constraints
 - Indexes for performance
 - Row Level Security policies
 - Automatic `updated_at` triggers
 
 Key tables:
-- `profiles` - User accounts
+- `profiles` - Customer accounts
+- `vendor_profile` - Vendor account
 - `products` - Product catalog
 - `orders` - Order management
 - `payments` - Payment tracking
